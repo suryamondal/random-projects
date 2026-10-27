@@ -8,9 +8,9 @@ the latest backup run, so maps from different days can be compared.
 
     python3 disk-map.py [mount] [-o out-dir]
 
-Writes disk-map-YYYYMMDD-HHMM.svg (scan time) into out-dir, by default the
-Jazz-Dashcam folder. Takes ~10 s; run it when no backup is copying, since
-it makes the drive seek.
+Writes disk-map-YYYYMMDD-HHMM.svg (scan time) into out-dir, by default
+Jazz-Dashcam/disk-maps/ (created if missing). Takes ~10 s; run it when no
+backup is copying, since it makes the drive seek.
 """
 import argparse, datetime as dt, fcntl, os, re, struct
 from pathlib import Path
@@ -19,7 +19,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_MOUNT = "/media/surya/Surya_HDD_5"
-DEFAULT_OUT = HERE.parent.parent              # Jazz-Dashcam/
+DEFAULT_OUT = HERE.parent.parent / "disk-maps"  # Jazz-Dashcam/disk-maps/
 
 # ---------- extents ----------
 FS_IOC_FIEMAP = 0xC020660B
@@ -335,7 +335,9 @@ def main():
     a = ap.parse_args()
     scanned = dt.datetime.now()
     files = collect(a.mount)
-    dest = Path(a.out_dir) / f"disk-map-{scanned:%Y%m%d-%H%M}.svg"
+    out_dir = Path(a.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / f"disk-map-{scanned:%Y%m%d-%H%M}.svg"
     for n in render(files, partition_bytes(a.mount), scanned, dest):
         print("•", n)
     print(dest)

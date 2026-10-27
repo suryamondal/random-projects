@@ -125,8 +125,9 @@ drive never learns that pruned files were freed.
 ## Disk map
 
 `disk-map/disk-map.py` draws where every file physically sits on the archive
-drive, as a static SVG named `disk-map-YYYYMMDD-HHMM.svg` (scan time), so maps
-from different days can be compared:
+drive, as a static SVG named `disk-map-YYYYMMDD-HHMM.svg` (scan time) in
+`Jazz-Dashcam/disk-maps/` (created if missing; `-o` picks another folder), so
+maps from different days can be compared:
 
 ```
 python3 disk-map/disk-map.py [mount] [-o out-dir]

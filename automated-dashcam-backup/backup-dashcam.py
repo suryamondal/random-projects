@@ -402,7 +402,7 @@ def verify_copied(src_dir: Path, dest_dir: Path, names: list[str],
 copied_clips = 0
 
 # Disk-map generator (sibling folder); writes disk-map-YYYYMMDD-HHMM.svg into
-# Jazz-Dashcam/ after every run that copied clips.
+# Jazz-Dashcam/disk-maps/ after every run that copied clips.
 DISK_MAP = Path(__file__).resolve().parent / "disk-map" / "disk-map.py"
 
 
