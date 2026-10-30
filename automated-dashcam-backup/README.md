@@ -20,14 +20,24 @@ for 50 GB, instead of waiting through a 40-minute prune first.
   It holds `.stage.lock`, so only one stager ever runs. If the card is pulled
   mid-copy, the batch stays "copying" and the same card resumes it later
   (matched by FAT volume id).
+  It also has **its own cron entry** (`--stage --cron`), outside the backup's
+  lock. Without it, a card inserted while a long backup was pruning or copying
+  waited for that whole run (83 min on 2026-10-27), since cron skips while
+  the lock is held. Now it is staged within 5 minutes and can come out while
+  the backup is still busy. That run is silent with no card, with a card that
+  holds no recordings, and when its result repeats the last one for the same
+  card (e.g. "nothing new" every 5 minutes for a card left in).
 * **Backup (default).** Runs from cron every 5 minutes, card or no card, and
   launches the stager each time (a no-op if one is running). Then:
   1. A **complete batch** is moved to the HDD with the steps below, and deleted.
+     Batches staged during the run (a second card) follow, one after another.
   2. If the stager is **still copying**, the backup prunes for that card
      straight away, then waits for it.
   3. If the stager **could not stage** (no NVMe space, failed with the card
      still in), it copies straight from the card, as before the split.
-  4. A half-staged batch whose card has been gone 30 minutes is moved anyway,
+  4. A **card swapped in during the run** gets a stager launched for it, rather
+     than the old slow copy straight from the card.
+  5. A half-staged batch whose card has been gone 30 minutes is moved anyway,
      readable clips only; the rest are staged when the card returns.
   With no card and nothing staged it exits without touching the HDD.
 
@@ -37,7 +47,10 @@ clips that have not arrived yet (recomputed from the batches and the archive,
 each clip counted once). Only the backup prunes, under one lock. A pruned
 name is written to `pruned.txt` and fsync'd *before* the file is deleted, and
 half-made `TL-*.part.MP4` files from a killed run are removed at start-up
-(the original is only deleted after its timelapse is complete).
+(the original is only deleted after its timelapse is complete). So are rsync
+temp files (`.NAME.XXXXXX`) from a copy cut off mid-file: left in place, a
+half-copied clip counted towards the limit and made the next prune delete one
+clip too many (found in a power-cut test, 2026-10-28).
 
 ## What the backup does, in order
 
@@ -74,6 +87,7 @@ half-made `TL-*.part.MP4` files from a killed run are removed at start-up
 ```bash
 python3 backup-dashcam.py [source_mount] [dest_dir]
 python3 backup-dashcam.py --stage [source_mount] [dest_dir]   # the stager on its own
+python3 backup-dashcam.py --stage --cron                      # the stager's quiet cron run
 python3 backup-dashcam.py --verify-all     # probe every clip already in the archive
 ```
 
@@ -91,13 +105,16 @@ Needs `python3` (3.10+), `rsync` and `ffmpeg`/`ffprobe`.
 
 ## Running it automatically
 
-A cron entry fires every 5 minutes, card or no card (staged batches must
+Two cron entries fire every 5 minutes, card or no card (staged batches must
 move on after the card is out). `flock -n` makes sure two backups never
 overlap: a long prune holds the lock and later firings exit immediately. The
-script timestamps the log itself, only on runs that have work.
+stager's entry is deliberately outside that lock (it has its own,
+`.stage.lock`), so cards keep being staged while a backup is busy. Both
+timestamp the log themselves, only on runs that have work.
 
 ```cron
 */5 * * * * flock -n /tmp/jazz-dashcam-backup.lock python3 -u "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup-dashcam.py" >> "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup.log" 2>&1
+*/5 * * * * python3 -u "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup-dashcam.py" --stage --cron >> "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup.log" 2>&1
 ```
 
 Run it by hand under the same lock, or the two copies could prune at once:
