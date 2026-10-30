@@ -167,30 +167,41 @@ it when no backup is copying, since it makes the drive seek.
 ## Fuel check
 
 `fuel/fuel-check.py` checks the petrol fills in `fuel/fills.csv` (append a row
-per fill: date, cost, price per litre, litres, odometer) against the driving in
-the camera GPS log:
+per fill: date, cost, price per litre, litres, odometer) against the driving:
 
 ```
 python3 fuel/fuel-check.py [--refresh]
 ```
 
+Driving comes from the dashcam GPS log (from 29 Jul) plus the phone's GPS
+Logger tracks (the app's full database backup in the traffic-prediction repo,
+from 29 Jun). The phone database has no vehicle tag: a track counts as the
+Jazz when the traffic-prediction repo tagged it so, when it matches the dashcam
+GPS (90% of fixes within 60 m), or when listed in `EXTRA_JAZZ`. The 8/16 Jul
+airport runs are left out because the odometer only fits without them (they
+were cabs). After 29 Jul only moving phone fixes just before or between
+dashcam fixes are added, which covers the dashcam's cold-start minutes and
+lifts GPS coverage from 97.9% to 99% of the odometer. The phone stops logging
+while the car stands still, so its pauses (up to 10 min) count as idling.
+
 It finds each fill in the log (the stop on that day that makes the GPS
 distance between fills match the odometer), computes the power at the wheels
 every second from speed, acceleration, air drag, rolling resistance and the
 SRTM climb, and fits `litres = wheel energy / (efficiency x 30 MJ/L) + base
-burn x engine hours` on the tank-to-tank fills. It then prints each fill against
-the model, and walks the tank level back from the first full fill (8 Sep) to
-the first fill, flagging any level below empty. Elevation comes from
-`timelapse/tllib.py` (in `Jazz-Dashcam/scripts/`, not in this repo), and the
-cached GPS records and heights sit in `Surya_NVME_1/tmp/claude/fuel/`; pass
-`--refresh` after new GPS snapshots.
+burn x engine hours` on the tank-to-tank fills (19 Sep onwards; km the logs
+missed count at 9.7 km/L). It then prints each fill against the model, and
+walks the tank level back from the first full fill (8 Sep) to 1 Jul, flagging
+any level below empty. Elevation comes from `timelapse/tllib.py` (in
+`Jazz-Dashcam/scripts/`, not in this repo); the cached GPS records and heights
+sit in `Surya_NVME_1/tmp/claude/fuel/`. Pass `--refresh` after new GPS
+snapshots.
 
-First run (30 Oct 2026): wheel efficiency 0.31, base burn 1.0 L per engine-hour,
-fills within +-8% of the model (5% rms leave-one-out), 12.7 km/L from 8 Sep to
-29 Oct. GPS distance is 97.9% of the odometer. The 24 Aug and 8 Sep fills were
-partial top-ups (the walk-back shows 1-3 L left at each), and July, which has
-no GPS, comes out 3-5 L under empty, within reach of the city-rate guess for
-its km.
+Results (30 Oct 2026): wheel efficiency 0.31, base burn 0.94 L per engine-hour,
+tank-to-tank fills within +-8% of the model (5% rms leave-one-out), 12.7 km/L
+from 8 Sep to 29 Oct. Walking back, every fill from 16 Jul to 8 Sep was made
+with 1-4 L left; 7 Aug and 24 Aug filled to only ~25-27 L, so 8 Sep (36.9 L)
+paid back ~15 L. Only 1 Jul comes out under empty (-7 +- 2.3 L): 1-26 Jul
+burned about 7 L more than the model explains (8 instead of 10 km/L).
 
 ## Things learned the hard way
 
