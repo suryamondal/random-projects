@@ -164,6 +164,34 @@ backup run, reconstructed from the copied clips' change times. Earlier runs
 slowed when clips landed in pieces under ~20 MB (over ~50 pieces per GB). Run
 it when no backup is copying, since it makes the drive seek.
 
+## Fuel check
+
+`fuel/fuel-check.py` checks the petrol fills in `fuel/fills.csv` (append a row
+per fill: date, cost, price per litre, litres, odometer) against the driving in
+the camera GPS log:
+
+```
+python3 fuel/fuel-check.py [--refresh]
+```
+
+It finds each fill in the log (the stop on that day that makes the GPS
+distance between fills match the odometer), computes the power at the wheels
+every second from speed, acceleration, air drag, rolling resistance and the
+SRTM climb, and fits `litres = wheel energy / (efficiency x 30 MJ/L) + base
+burn x engine hours` on the tank-to-tank fills. It then prints each fill against
+the model, and walks the tank level back from the first full fill (8 Sep) to
+the first fill, flagging any level below empty. Elevation comes from
+`timelapse/tllib.py` (in `Jazz-Dashcam/scripts/`, not in this repo), and the
+cached GPS records and heights sit in `Surya_NVME_1/tmp/claude/fuel/`; pass
+`--refresh` after new GPS snapshots.
+
+First run (30 Oct 2026): wheel efficiency 0.31, base burn 1.0 L per engine-hour,
+fills within +-8% of the model (5% rms leave-one-out), 12.7 km/L from 8 Sep to
+29 Oct. GPS distance is 97.9% of the odometer. The 24 Aug and 8 Sep fills were
+partial top-ups (the walk-back shows 1-3 L left at each), and July, which has
+no GPS, comes out 3-5 L under empty, within reach of the city-rate guess for
+its km.
+
 ## Things learned the hard way
 
 * **A missing day shows up as GPS fixes with zero clips.** If the card sits
