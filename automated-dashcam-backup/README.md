@@ -3,48 +3,35 @@
 Backs up a 70mai A500S dashcam SD card to an HDD whenever the card is plugged
 in, keeps the archive under a size limit, and verifies what it copied.
 
-## Two processes: stage the card, then back up
+## Prune and copy in parallel, straight from the card
 
-The card is read once, at full speed, into a staging folder on the NVMe; the
-slow work (pruning, writing to the SMR HDD) happens from there. The card can
-come out as soon as the log says `[A] ... card can be removed` — about 10 min
-for 50 GB, instead of waiting through a 40-minute prune first.
+Cron runs the script every 5 minutes. With a card in, two things start at once:
 
-* **Stager (`--stage`, lines tagged `[A]` in the log).** Lists the card's clips
-  that are not in the archive, not in `pruned.txt` and not already staged.
-  Refuses (status "nospace") unless the NVMe has **1.5x** that much free.
-  Otherwise copies them plus `GPSData*.txt` into
-  `/media/surya/Surya_NVME_1/dashcam-staging/<YYYYMMDD-HHMMSS>-<card id>/`,
-  checks sizes against the card, `ffprobe`s every clip (re-reading bad ones
-  while the card is still in) and marks the batch complete in `.batch.json`.
-  It holds `.stage.lock`, so only one stager ever runs. If the card is pulled
-  mid-copy, the batch stays "copying" and the same card resumes it later
-  (matched by FAT volume id).
-  It also has **its own cron entry** (`--stage --cron`), outside the backup's
-  lock. Without it, a card inserted while a long backup was pruning or copying
-  waited for that whole run (83 min on 2026-10-27), since cron skips while
-  the lock is held. Now it is staged within 5 minutes and can come out while
-  the backup is still busy. That run is silent with no card, with a card that
-  holds no recordings, and when its result repeats the last one for the same
-  card (e.g. "nothing new" every 5 minutes for a card left in).
-* **Backup (default).** Runs from cron every 5 minutes, card or no card, and
-  launches the stager each time (a no-op if one is running). Then:
-  1. A **complete batch** is moved to the HDD with the steps below, and deleted.
-     Batches staged during the run (a second card) follow, one after another.
-  2. If the stager is **still copying**, the backup prunes for that card
-     straight away, then waits for it.
-  3. If the stager **could not stage** (no NVMe space, failed with the card
-     still in), it copies straight from the card, as before the split.
-  4. A **card swapped in during the run** gets a stager launched for it, rather
-     than the old slow copy straight from the card.
-  5. A half-staged batch whose card has been gone 30 minutes is moved anyway,
-     readable clips only; the rest are staged when the card returns.
-  With no card and nothing staged it exits without touching the HDD.
+* **Prune** (log lines tagged `[prune]`): turns the oldest clips into 1 fps
+  timelapses until the archive plus the card's new clips fits under the limit.
+* **Copy**: rsync straight from the card to the HDD, into the HDD's free space
+  *above* the limit (about 140 GB at 1.25 TB, more than a full 117 GB card).
+  It starts once the prune has measured the archive, so new clips are never
+  counted twice, and only if the HDD has room for the whole card plus
+  `HDD_RESERVE` (10 GB); otherwise it waits until the prune has freed enough.
+
+The archive sits above the limit for the length of one run and is back under
+it when the prune ends. Keep the card in until the log says `== Card can be
+removed`. If the card is pulled or drops mid-copy, the log says `!! Copy
+incomplete` and the next run copies the rest. A card left in after its backup
+is silent (nothing new, GPS unchanged). With no card the run exits without
+touching the HDD.
+
+From 2026-10-24 to 2026-11-02 cards were first copied to a staging folder on
+the NVMe by a separate stager process (`--stage`). That doubled the volume
+written to the NVMe and the 1 fps prune was the slow part anyway, so it was
+removed; `--stage` is now accepted and does nothing, so a leftover cron line
+is harmless.
 
 **Why a crash can't prune twice.** The prune keeps no running total: every
 run measures the HDD afresh and frees only what is still missing for the
-clips that have not arrived yet (recomputed from the batches and the archive,
-each clip counted once). Only the backup prunes, under one lock. A pruned
+clips that have not arrived yet (the card's clips not yet in the archive).
+Only the backup prunes, under one lock. A pruned
 name is written to `pruned.txt` and fsync'd *before* the file is deleted, and
 half-made `TL-*.part.MP4` files from a killed run are removed at start-up
 (the original is only deleted after its timelapse is complete). So are rsync
@@ -56,7 +43,7 @@ clip too many (found in a power-cut test, 2026-10-28).
 
 1. **Checks the card is the dashcam's.** It looks for the camera's marker file
    `.used.file.DR2500` at the card root and refuses to run without it.
-2. **Prunes, if needed.** If `70mai/` plus the incoming files would exceed
+2. **Prunes, if needed (in parallel with steps 3-5).** If `70mai/` plus the incoming files would exceed
    `PRUNE_LIMIT_BYTES` (1.25 TB), the oldest recordings are converted to 1 fps
    timelapses (`TL-<name>.MP4`, about 10x smaller) and the originals deleted,
    oldest first, until it fits.
@@ -86,8 +73,6 @@ clip too many (found in a power-cut test, 2026-10-28).
 
 ```bash
 python3 backup-dashcam.py [source_mount] [dest_dir]
-python3 backup-dashcam.py --stage [source_mount] [dest_dir]   # the stager on its own
-python3 backup-dashcam.py --stage --cron                      # the stager's quiet cron run
 python3 backup-dashcam.py --verify-all     # probe every clip already in the archive
 ```
 
@@ -98,26 +83,21 @@ Defaults are set at the top of the script:
 | `DEFAULT_SRC` | `/media/surya/70MAI` |
 | `DEFAULT_DEST` | `/media/surya/Surya_HDD_5/Jazz-Dashcam/70mai` |
 | `PRUNE_LIMIT_BYTES` | `1_250_000_000_000` (1.25 TB) |
-| `STAGING_ROOT` | `/media/surya/Surya_NVME_1/dashcam-staging` |
-| `STAGE_SPACE_FACTOR` | `1.5` |
+| `HDD_RESERVE` | `10_000_000_000` (10 GB) |
 
 Needs `python3` (3.10+), `rsync` and `ffmpeg`/`ffprobe`.
 
 ## Running it automatically
 
-Two cron entries fire every 5 minutes, card or no card (staged batches must
-move on after the card is out). `flock -n` makes sure two backups never
-overlap: a long prune holds the lock and later firings exit immediately. The
-stager's entry is deliberately outside that lock (it has its own,
-`.stage.lock`), so cards keep being staged while a backup is busy. Both
-timestamp the log themselves, only on runs that have work.
+One cron entry fires every 5 minutes, card or no card. `flock -n` makes sure
+two backups never overlap: a long run holds the lock and later firings exit
+immediately. The script timestamps the log itself, only on runs that have work.
 
 ```cron
 */5 * * * * flock -n /tmp/jazz-dashcam-backup.lock python3 -u "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup-dashcam.py" >> "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup.log" 2>&1
-*/5 * * * * python3 -u "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup-dashcam.py" --stage --cron >> "/media/surya/Surya_HDD_5/Jazz-Dashcam/scripts/backup.log" 2>&1
 ```
 
-Run it by hand under the same lock, or the two copies could prune at once:
+Run it by hand under the same lock, or two copies could prune at once:
 `setsid flock -n /tmp/jazz-dashcam-backup.lock python3 -u backup-dashcam.py >> backup.log`.
 
 ## Sizing the limit

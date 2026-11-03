@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Backup 70mai dashcam videos + GPS data from the SD card to the HDD.
 
-- Prune: before copying, replaces the oldest recordings in the backup with
+- Prune: alongside the copy, replaces the oldest recordings in the backup with
   1 fps timelapses so that existing + incoming files stay under
   PRUNE_LIMIT_BYTES. Event/ clips are pruned over the same time range as
   Normal/, so no full-resolution event survives from a period whose normal
@@ -17,23 +17,15 @@
   kept side by side instead of overwritten. (GPSData.txt in the backup
   root is the legacy merged master, no longer updated.)
 
-Two processes share this file, so the card is never kept waiting:
-
-- Stager (--stage, "A"): reads the card once, at full speed, into a batch
-  folder on the NVMe (STAGING_ROOT), checks every clip, and marks the batch
-  complete. The card can be removed as soon as it logs "card can be removed".
-  It refuses to start if the NVMe has less than 1.5x the new data free, and
-  only one stager runs at a time. It has its own 5-minute cron entry
-  (--stage --cron) outside the backup's lock, so a card inserted while a
-  long backup is pruning or copying is still staged within 5 minutes; that
-  run logs nothing unless it has news.
-- Backup (default, "B"): runs from cron every 5 minutes, card or no card.
-  Each run first launches the stager (a no-op if one is already running),
-  then moves complete batches to the HDD one after another: prune, copy,
-  verify, GPS, disk map. While the stager is still reading a card, it prunes
-  for that card ahead of time. A card swapped in during the run is staged,
-  not copied from directly. If the stager can't stage (no NVMe space,
-  staging failed), it copies straight from the card as before.
+Cron runs this every 5 minutes; with no card it exits without a word. With
+a card in, the prune and the copy start together: the prune turns the
+oldest clips into timelapses until the archive plus the card fits under the
+limit, while the copy goes straight from the card to the HDD, into the free
+space above the limit. The copy starts once the prune has measured the
+archive, and only if the HDD has room for the whole card plus HDD_RESERVE
+(else it waits for the prune). Keep the card in until the log says "Card can
+be removed". (Until 2026-11-03 cards were first staged on the NVMe; that
+stager is gone and `--stage` now does nothing.)
 
 Pruning is safe to repeat: every run measures the HDD afresh and frees only
 what is still missing, so a crash or power cut can never make it prune twice.
@@ -41,19 +33,16 @@ Half-copied files from a killed run (rsync temp files, part timelapses) are
 removed at start-up so they don't count towards the limit.
 
 Usage: python3 backup-dashcam.py [source_mount] [dest_dir]
-       python3 backup-dashcam.py --stage [source_mount] [dest_dir]
-       python3 backup-dashcam.py --stage --cron   # the stager's quiet cron run
        python3 backup-dashcam.py --verify-all   # probe every clip already backed up
 """
 
 import datetime
-import fcntl
-import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -84,20 +73,10 @@ MAX_RECOPY_ATTEMPTS = 3
 # that happens to be mounted at the source path.
 CAMERA_MARKER = ".used.file.DR2500"
 
-# Staging area for the stager. Each card read becomes one batch folder
-# (YYYYMMDD-HHMMSS-<card volume id>) holding the new clips, the card's GPS
-# files and .batch.json (state, file list with sizes).
-STAGING_ROOT = Path(os.environ.get("DASHCAM_STAGING",
-                                   "/media/surya/Surya_NVME_1/dashcam-staging"))
-STAGE_SPACE_FACTOR = float(os.environ.get("DASHCAM_STAGE_FACTOR", 1.5))  # NVMe must have 1.5x the new data free
-STAGE_LOCK = ".stage.lock"        # held by the running stager
-STAGE_STATUS = ".stage-status.json"
-BATCH_STATE = ".batch.json"
-# The backup stops waiting for a stager whose batch has not grown for this long.
-STAGE_STALL_SECONDS = 15 * 60
-# A half-staged batch whose card never came back is moved to the HDD anyway
-# (readable clips only) once it has been left alone this long.
-ABANDONED_SECONDS = int(os.environ.get("DASHCAM_ABANDONED_SECONDS", 30 * 60))
+# The copy runs alongside the prune, using the HDD's free space above the limit.
+# It starts only when the HDD has room for the whole card plus this reserve;
+# otherwise it waits for the prune to free enough.
+HDD_RESERVE = int(os.environ.get("DASHCAM_HDD_RESERVE", 10_000_000_000))  # 10 GB
 LOG_FILE = Path(os.environ.get("DASHCAM_LOG",
                                Path(__file__).resolve().parent / "backup.log"))
 # Tests point the source at a plain folder; this skips the mount-point check.
@@ -227,16 +206,21 @@ def record_pruned(plog, name: str) -> None:
     os.fsync(plog.fileno())
 
 
-def prune_old_files(dest: Path, needed: int, limit: int = PRUNE_LIMIT_BYTES) -> None:
+def prune_old_files(dest: Path, needed: int, limit: int = PRUNE_LIMIT_BYTES,
+                    measured=None) -> None:
     """Replace the oldest recordings with timelapses until `needed` more bytes
     fit under the storage limit.
 
     Nothing is carried over between runs: usage is measured afresh every time,
     so a run that died half way is simply finished by the next one.
+    `measured` (a threading.Event) is set once the archive has been measured,
+    which is when a parallel copy may start adding files.
     """
     pruned_file = dest / PRUNED_LIST
     existing = prunable_backup_files(dest)
     used = total_backup_bytes(dest)
+    if measured is not None:
+        measured.set()
     deletable = sum(f.stat().st_size for f in existing if not is_timelapse(f))
     print(f"  backup uses {used / 1e9:.1f} GB, incoming {needed / 1e9:.1f} GB, "
           f"limit {limit / 1e9:.1f} GB")
@@ -428,7 +412,7 @@ def draw_disk_map() -> None:
         print(f"  disk map failed: {e}")
 
 
-def backup_videos(src: Path, dest: Path, staged: bool = False) -> list[str]:
+def backup_videos(src: Path, dest: Path) -> list[str]:
     global copied_clips
     failed = []
     pruned_file = dest / PRUNED_LIST
@@ -443,7 +427,7 @@ def backup_videos(src: Path, dest: Path, staged: bool = False) -> list[str]:
         # aren't re-copied. rsync copies via a temp file and renames on
         # success, so an interrupted run never leaves a partial .MP4 behind.
         cmd = ["rsync", "-au", "--modify-window=2", "--info=name1,stats1"]
-        # rsync temp files (.NAME.XXXXXX) left by a killed stager or another
+        # rsync temp files (.NAME.XXXXXX) left by a killed run or another
         # copier must never reach the archive; the camera writes no dotfiles
         cmd += ["--exclude", ".*"]
         if pruned_file.exists() and dirname not in PRUNE_PROTECTED:
@@ -547,290 +531,19 @@ def update_gps(src: Path, gps_dir: Path) -> None:
               f"({len(data.splitlines()) - 1} records)")
 
 
-# ---------------------------------------------------------------- staging ---
-
-def write_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1))
-    os.replace(tmp, path)
-
-
-def read_json(path: Path) -> dict | None:
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def card_id(src: Path) -> str:
-    """The card's FAT volume id, so a re-inserted card resumes its own batch."""
-    if TEST_MODE and (src / ".test-card-id").is_file():   # tests swap fake cards
-        return (src / ".test-card-id").read_text().strip()
-    try:
-        out = subprocess.run(["findmnt", "-no", "UUID", str(src)],
-                             capture_output=True, text=True).stdout.strip()
-    except OSError:
-        out = ""
-    return out or "card"
-
-
-def stager_running() -> bool:
-    lock = STAGING_ROOT / STAGE_LOCK
-    if not lock.exists():
-        return False
-    with open(lock) as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(fh, fcntl.LOCK_UN)
-    return False
-
-
-def staged_batches() -> list[tuple[Path, dict]]:
-    """Batch folders with a readable state file, oldest first."""
-    out = []
-    if STAGING_ROOT.is_dir():
-        for d in sorted(STAGING_ROOT.iterdir()):
-            if d.is_dir() and not d.name.startswith("."):
-                st = read_json(d / BATCH_STATE)
-                if st:
-                    out.append((d, st))
-    return out
-
-
-def tree_bytes(d: Path) -> int:
-    return sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
-
-
-def last_change(d: Path) -> float:
-    """Newest ctime in the batch (mtimes are the card's, so they don't help)."""
-    return max((f.stat().st_ctime for f in d.rglob("*")), default=d.stat().st_ctime)
-
-
-def remove_batch(bdir: Path) -> None:
-    if bdir.parent != STAGING_ROOT or bdir.name.startswith("."):
-        raise RuntimeError(f"refusing to delete {bdir}")
-    shutil.rmtree(bdir)
-
-
-class Prefixed:
-    """Tag every line the stager writes, since it shares the backup's log.
-
-    With hold=True (the stager's own cron run) lines are kept back until
-    release(), which first writes `header` (a timestamp); drop() discards
-    them, so a run that has nothing new to say leaves the log alone."""
-
-    def __init__(self, stream, tag: str, header: str | None = None, hold: bool = False):
-        self.stream, self.tag, self.fresh = stream, tag, True
-        self.header, self.held = header, [] if hold else None
-
-    def write(self, s: str) -> int:
-        out = []
-        for part in s.splitlines(keepends=True):
-            if self.fresh:
-                out.append(self.tag)
-            out.append(part)
-            self.fresh = part.endswith("\n")
-        if self.held is not None:
-            self.held.extend(out)
-        else:
-            self._emit("".join(out))
-        return len(s)
-
-    def _emit(self, text: str) -> None:
-        if self.header:
-            self.stream.write(f"{self.tag}{self.header}\n")
-            self.header = None
-        self.stream.write(text)
-        self.stream.flush()
-
-    def release(self) -> None:
-        if self.held is not None:
-            held, self.held = self.held, None
-            if held:
-                self._emit("".join(held))
-
-    def drop(self) -> None:
-        if self.held is not None:
-            self.held = []
-
-    def flush(self) -> None:
-        self.stream.flush()
-
-
-def stage_card(src: Path, dest: Path) -> int:
-    """Process A: copy the card's new clips into a batch on the NVMe.
-
-    Exit codes: 0 done / nothing new / another stager is running,
-    1 failed (card removed?), 3 not enough NVMe space.
-    """
-    try:
-        STAGING_ROOT.mkdir(parents=True, exist_ok=True)
-        lockf = open(STAGING_ROOT / STAGE_LOCK, "a")
-    except OSError as e:
-        print(f"[A] staging area unavailable ({e})")
-        return 3
-    # retry briefly: the backup's "is a stager running?" probe takes the lock
-    # for a moment, and must not be mistaken for another stager
-    for _ in range(25):
-        try:
-            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            time.sleep(0.2)
-    else:
-        return 0                          # another stager has this card
-
-    if not isinstance(sys.stdout, Prefixed):
-        sys.stdout = Prefixed(sys.stdout, "[A] ")
-    card = card_id(src)
-    status_file = STAGING_ROOT / STAGE_STATUS
-
-    def status(state: str, **extra) -> None:
-        write_json(status_file, {"state": state, "card": card, "pid": os.getpid(),
-                                 "time": time.time(), **extra})
-        if state == "copying":
-            sys.stdout.release()          # staging is news: log it live
-
-    status("scanning")
-    try:
-        verify_source_device(src)
-    except SystemExit as e:
-        print(e)
-        status("error")
-        return 1
-
-    # What is new: not in the archive, not pruned, not in another batch.
-    pruned = load_pruned(dest)
-    resume = None
-    elsewhere = set()
-    for d, st in staged_batches():
-        if resume is None and st.get("state") == "copying" and st.get("card") == card:
-            resume = d                    # this card's interrupted batch
-        else:
-            elsewhere.update(st.get("files", {}))
-    files: dict[str, int] = {}
-    try:
-        for dirname in VIDEO_DIRS:
-            sd = src / dirname
-            if not sd.is_dir():
-                continue
-            for f in sd.rglob("*"):
-                # dotfiles are some copier's half-written temp files, never clips
-                if not f.is_file() or f.name.startswith(".") or f.name in pruned:
-                    continue
-                rel = str(f.relative_to(src))
-                if rel not in elsewhere and not (dest / rel).exists():
-                    files[rel] = f.stat().st_size
-    except OSError as e:
-        print(f"card read failed while scanning: {e}")
-        status("error")
-        return 1
-    files = dict(sorted(files.items()))
-    total = sum(files.values())
-
-    if not files:
-        if resume is not None:            # its clips all reached the HDD already
-            st = read_json(resume / BATCH_STATE) or {}
-            write_json(resume / BATCH_STATE, {**st, "state": "complete", "files": {}})
-        print("nothing new on the card")
-        status("nothing")
-        return 0
-
-    have = sum((resume / r).stat().st_size for r in files
-               if resume is not None and (resume / r).is_file())
-    need = (total - have) * STAGE_SPACE_FACTOR
-    free = shutil.disk_usage(STAGING_ROOT).free
-    if free < need:
-        print(f"NVMe has {free / 1e9:.1f} GB free, needs {need / 1e9:.1f} GB "
-              f"({STAGE_SPACE_FACTOR}x {(total - have) / 1e9:.1f} GB) "
-              f"— leaving this card to the direct backup")
-        status("nospace", bytes=total)
-        return 3
-
-    bdir = resume or STAGING_ROOT / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{card}"
-    bdir.mkdir(exist_ok=True)
-    state = {"card": card, "state": "copying", "files": files, "bytes": total,
-             "started": time.time()}
-    write_json(bdir / BATCH_STATE, state)
-    status("copying", batch=bdir.name, bytes=total)
-    print(f"== Staging {len(files)} files, {total / 1e9:.1f} GB -> {bdir}"
-          + (" (resuming)" if resume else ""))
-
-    listing = bdir / ".files.txt"
-    listing.write_text("".join(r + "\n" for r in files))
-    t0 = time.time()
-    proc = subprocess.Popen(
-        ["rsync", "-a", "--modify-window=2", "--info=name1", "--files-from",
-         str(listing)]
-        + ([f"--bwlimit={os.environ['DASHCAM_TEST_BWLIMIT']}"]
-           if TEST_MODE and "DASHCAM_TEST_BWLIMIT" in os.environ else [])
-        + [f"{src}/", f"{bdir}/"],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    for line in proc.stdout:
-        sys.stdout.write(line)
-    proc.stdout.close()
-    rc = proc.wait()
+def gps_pending(src: Path, gps_dir: Path) -> bool:
+    """True if any GPS file on the card is not yet saved byte for byte."""
+    saved: dict[int, list[Path]] = {}
+    if gps_dir.is_dir():
+        for f in gps_dir.glob("GPSData-*.txt"):
+            saved.setdefault(f.stat().st_size, []).append(f)
     for g in src.glob("GPSData*.txt"):
-        try:
-            shutil.copy2(g, bdir / g.name)
-        except OSError as e:
-            print(f"GPS file {g.name} not staged: {e}")
-    if rc != 0:
-        print(f"!! staging stopped (rsync exit {rc}) — card removed? "
-              f"It resumes when the card is back.")
-        status("error", batch=bdir.name)
-        return 1
-
-    # Size check against the card, then a decoder check while the card is
-    # still here to re-read anything that came off it badly.
-    try:
-        short = [r for r, size in files.items()
-                 if not (bdir / r).is_file() or (bdir / r).stat().st_size != size]
-    except OSError:
-        short = ["(card unreadable)"]
-    if short:
-        print(f"!! {len(short)} staged files do not match the card, e.g. {short[0]}")
-        status("error", batch=bdir.name)
-        return 1
-    for dirname in VIDEO_DIRS:
-        names = [r.split("/", 1)[1] for r in files if r.startswith(dirname + "/")]
-        if names:
-            verify_copied(src / dirname, bdir / dirname, names, dest / CORRUPT_LIST)
-
-    dt = max(time.time() - t0, 1)
-    copied = total - have
-    state.update(state="complete", finished=time.time())
-    write_json(bdir / BATCH_STATE, state)
-    status("done", batch=bdir.name, bytes=total)
-    print(f"staged {len(files)} files, {copied / 1e9:.1f} GB in {dt / 60:.1f} min "
-          f"({copied / 1e6 / dt:.0f} MB/s) — card can be removed")
-    return 0
-
-
-def cron_stage(src: Path, dest: Path) -> int:
-    """The stager's own 5-minute cron run (--stage --cron).
-
-    Runs outside the backup's lock, so a card inserted while a long backup
-    is pruning or copying is staged within 5 minutes and can be pulled.
-    Silent when there is no card, when the card holds no recordings, and
-    when the outcome repeats the last one for the same card."""
-    if not card_present(src) or not has_recordings(src):
-        return 0
-    prev = read_json(STAGING_ROOT / STAGE_STATUS) or {}
-    stamp = f"{datetime.datetime.now().astimezone():%A %d %B %Y %I:%M:%S %p %Z} (stager)"
-    out = sys.stdout = Prefixed(sys.stdout, "[A] ", header=stamp, hold=True)
-    rc = stage_card(src, dest)
-    new = read_json(STAGING_ROOT / STAGE_STATUS) or {}
-    same = lambda st: {"done": "nothing"}.get(st.get("state"), st.get("state"))
-    if (new.get("pid") != os.getpid()                  # another stager had the card
-            or (prev.get("card") == new.get("card")
-                and same(prev) == same(new)
-                and new.get("state") in ("done", "nothing", "nospace", "error"))):
-        out.drop()
-    out.release()
-    return rc
+        data = g.read_bytes()
+        if first_fix_timestamp(data) == 0:
+            continue
+        if not any(f.read_bytes() == data for f in saved.get(len(data), [])):
+            return True
+    return False
 
 
 # ----------------------------------------------------------------- backup ---
@@ -844,40 +557,6 @@ def announce() -> None:
     if not announced:
         print(f"{datetime.datetime.now().astimezone():%A %d %B %Y %I:%M:%S %p %Z}")
         announced = True
-
-
-def launch_stager(src: Path, dest: Path) -> float:
-    started = time.time()
-    with open(LOG_FILE, "a") as log:
-        subprocess.Popen([sys.executable, "-u", str(Path(__file__).resolve()),
-                          "--stage", str(src), str(dest)],
-                         stdout=log, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, start_new_session=True)
-    # give it the moment it needs to scan the card and say what it will do
-    deadline = started + 120
-    while time.time() < deadline:
-        time.sleep(1)
-        st = read_json(STAGING_ROOT / STAGE_STATUS)
-        if st and st.get("time", 0) >= started and st.get("state") != "scanning":
-            break
-        if st and st.get("state") == "copying" and stager_running():
-            break                         # an earlier stager is already on it
-        if not stager_running() and time.time() - started > 10:
-            break
-    return started
-
-
-def staged_incoming(dest: Path) -> int:
-    """Bytes all staged batches will add, each clip counted once.
-
-    Always recomputed from the batches and the archive, never remembered, so
-    clips copied before a crash no longer count after it."""
-    pruned = load_pruned(dest)
-    sizes: dict[str, int] = {}
-    for _, st in staged_batches():
-        sizes.update(st.get("files", {}))
-    return sum(size for rel, size in sizes.items()
-               if Path(rel).name not in pruned and not (dest / rel).exists())
 
 
 # rsync writes each file as ".NAME.XXXXXX" and renames it when complete
@@ -904,163 +583,107 @@ def clean_stale_parts(dest: Path) -> None:
         print(f"== Removed {len(stale)} leftover part file(s) from an interrupted run")
 
 
-def process_batch(bdir: Path, st: dict, dest: Path) -> tuple[list[str], bool]:
-    """Move one staged batch to the HDD. Returns (failures, ok to continue)."""
+class ThreadTagged:
+    """Keep the prune's and the copy's log lines whole while both run.
+
+    Each thread's output is buffered up to its newline and written as one
+    line; lines from the prune thread are tagged so they stand out among
+    the copy's file names."""
+
+    def __init__(self, stream):
+        self.stream, self.lock = stream, threading.Lock()
+        self.tags: dict[int, str] = {}
+        self.parts: dict[int, str] = {}
+
+    def write(self, s: str) -> int:
+        me = threading.get_ident()
+        buf = self.parts.get(me, "") + s
+        *lines, self.parts[me] = buf.split("\n")
+        if lines:
+            tag = self.tags.get(me, "")
+            with self.lock:
+                self.stream.write("".join(tag + line + "\n" for line in lines))
+                self.stream.flush()
+        return len(s)
+
+    def flush(self) -> None:
+        with self.lock:
+            self.stream.flush()
+
+
+def backup_card(src: Path, dest: Path) -> list[str]:
+    """Prune and copy at the same time, straight from the card to the HDD.
+
+    The prune frees space under the limit while the copy uses the HDD's free
+    space above it, so the archive can sit above the limit for the length of
+    one run. The copy starts as soon as the prune has measured the archive
+    (so new clips are not counted twice) and the HDD has room for the whole
+    card plus HDD_RESERVE; otherwise it waits for the prune to free enough.
+    The card has to stay in until the log says "card can be removed".
+    """
+    need = incoming_bytes(src, dest, load_pruned(dest))
+    if need == 0 and not gps_pending(src, dest / "GPS"):
+        return []                         # card already backed up: stay quiet
     announce()
-    files = st.get("files", {})
-    print(f"== Staged batch {bdir.name}: {len(files)} files, "
-          f"{sum(files.values()) / 1e9:.1f} GB")
-    print(f"== Pruning old backups to fit {PRUNE_LIMIT_BYTES / 1e12:.3f} TB limit")
-    prune_old_files(dest, staged_incoming(dest))
-    print(f"== Backing up videos: {bdir} -> {dest}")
-    failed = backup_videos(bdir, dest, staged=True)
-    print(f"== Snapshotting GPS data into {dest / 'GPS'}/")
-    update_gps(bdir, dest / "GPS")
-    if any("rsync exit" in f for f in failed):
-        print(f"  batch kept for the next run: {bdir}")
-        return failed, False
-    remove_batch(bdir)
-    print(f"  staging batch removed")
-    return failed, True
-
-
-def salvage(bdir: Path, st: dict) -> dict:
-    """Make an abandoned half-staged batch safe to move: keep readable clips
-    only. Anything dropped is still on the card and is staged next time."""
-    dropped = 0
-    for f in list(bdir.rglob("*")):
-        if f.is_file() and (f.name.startswith(".") and f.parent != bdir
-                            or f.suffix.upper() == ".MP4" and not clip_readable(f)):
-            f.unlink()
-            dropped += 1
-    kept = {r: s for r, s in st.get("files", {}).items() if (bdir / r).is_file()}
-    print(f"== Batch {bdir.name} was left half-staged (card gone for "
-          f"{ABANDONED_SECONDS // 60}+ min): moving its {len(kept)} complete clips"
-          + (f", {dropped} partial file(s) dropped" if dropped else ""))
-    st = {**st, "state": "complete", "files": kept, "salvaged": True}
-    write_json(bdir / BATCH_STATE, st)
-    return st
-
-
-def direct_backup(src: Path, dest: Path, why: str) -> list[str]:
-    """The old path: prune for the card, copy from it, snapshot its GPS."""
-    announce()
-    if not has_recordings(src):
-        print(f"== {src} has the 70mai marker but no Normal/ or GPSData*.txt "
-              "— not a recording card, skipped")
+    print(f"== Card: {need / 1e9:.1f} GB new")
+    if need == 0:
+        print(f"== Snapshotting GPS data into {dest / 'GPS'}/")
+        update_gps(src, dest / "GPS")
+        print("== Nothing new to copy — card can be removed")
         return []
-    print(f"== {why} — copying straight from the card")
-    print(f"== Pruning old backups to fit {PRUNE_LIMIT_BYTES / 1e12:.3f} TB limit")
-    prune_old_files(dest, incoming_bytes(src, dest, load_pruned(dest)))
-    print(f"== Backing up videos: {src} -> {dest}")
+
+    out = sys.stdout = ThreadTagged(sys.stdout)
+    measured = threading.Event()
+    errors: list[str] = []
+
+    def prune() -> None:
+        out.tags[threading.get_ident()] = "[prune] "
+        try:
+            print(f"== Pruning old backups to fit {PRUNE_LIMIT_BYTES / 1e12:.3f} TB limit")
+            prune_old_files(dest, need, measured=measured)
+            print("== Prune finished")
+        except Exception as e:            # never leave the copy waiting
+            errors.append(f"prune failed: {e!r}")
+            print(f"!! prune failed: {e!r}")
+        finally:
+            measured.set()
+
+    pruner = threading.Thread(target=prune, name="prune")
+    pruner.start()
+    measured.wait()
+
+    free = shutil.disk_usage(dest).free
+    if free < need + HDD_RESERVE and pruner.is_alive():
+        print(f"== HDD has {free / 1e9:.1f} GB free, card needs {need / 1e9:.1f} GB "
+              f"+ {HDD_RESERVE / 1e9:.0f} GB reserve — copy waits for the prune")
+        while pruner.is_alive() and shutil.disk_usage(dest).free < need + HDD_RESERVE:
+            time.sleep(10)
+
+    print(f"== Backing up videos: {src} -> {dest} "
+          f"(HDD {shutil.disk_usage(dest).free / 1e9:.1f} GB free)")
+    t0 = time.time()
     failed = backup_videos(src, dest)
+    took = max(time.time() - t0, 1)
+    print(f"== Copy finished in {took / 60:.1f} min")
     print(f"== Snapshotting GPS data into {dest / 'GPS'}/")
     update_gps(src, dest / "GPS")
-    return failed
-
-
-def wait_for_stager(dest: Path) -> bool:
-    """Prune for the card being staged, then wait until the stager finishes.
-    False if it stopped making progress."""
-    announce()
-    print("== Card is being staged; pruning for it meanwhile")
-    print(f"== Pruning old backups to fit {PRUNE_LIMIT_BYTES / 1e12:.3f} TB limit")
-    prune_old_files(dest, staged_incoming(dest))
-    print("== Waiting for staging to finish")
-    size, since = -1, time.time()
-    while stager_running():
-        busy = [d for d, st in staged_batches() if st.get("state") == "copying"]
-        if not busy:
-            break                         # batch complete; stager is finishing up
-        now_size = sum(tree_bytes(d) for d in busy)
-        if now_size != size:
-            size, since = now_size, time.time()
-        elif time.time() - since > STAGE_STALL_SECONDS:
-            print(f"!! staging made no progress for {STAGE_STALL_SECONDS // 60} min "
-                  f"— leaving it; the next run checks again")
-            return False
-        time.sleep(10)
-    return True
+    if any("rsync exit" in f for f in failed):
+        print("!! Copy incomplete — leave the card in (or put it back); the next run copies the rest")
+    elif pruner.is_alive():
+        print("== Card can be removed — waiting for the prune to finish")
+    else:
+        print("== Card can be removed")
+    pruner.join()
+    return failed + errors
 
 
 def run_backup(src: Path, dest: Path) -> list[str]:
-    """Process B."""
-    if not card_present(src) and not staged_batches():
+    if not card_present(src):
         return []                         # idle: leave the HDD alone
+    if not has_recordings(src):
+        return []                         # marker-only card: nothing to do
     clean_stale_parts(dest)
-    run_start = time.time()
-    started = None
-    launched: set[str] = set()            # cards this run has started a stager for
-    if card_present(src):
-        announce()
-        launched.add(card_id(src))
-        started = launch_stager(src, dest)
-
-    failed: list[str] = []
-    waited: set[str] = set()              # batches already waited for
-    moved = False
-    while True:
-        batches = staged_batches()
-        complete = [(d, st) for d, st in batches if st.get("state") == "complete"]
-        if complete:
-            more, ok = process_batch(*complete[0], dest)
-            failed += more
-            moved = True
-            if not ok:
-                break
-            continue
-
-        copying = [(d, st) for d, st in batches if st.get("state") == "copying"]
-        if stager_running():
-            # a card staged while this run was busy (the stager's own cron
-            # run) gets its batch picked up here, one after another
-            if any(d.name not in waited for d, _ in copying):
-                waited.update(d.name for d, _ in copying)
-                if not wait_for_stager(dest):
-                    break
-                continue
-            if waited:
-                time.sleep(5)             # writing its final state
-                continue
-            break                         # still scanning after 2 min: next run
-
-        here = card_present(src)
-        if here:
-            cur = card_id(src)
-            st = read_json(STAGING_ROOT / STAGE_STATUS) or {}
-            fresh = st.get("card") == cur and st.get("time", 0) >= (started or run_start)
-            if not fresh and cur not in launched:
-                # card swapped in while this run was busy: stage it, don't
-                # fall back to the slow copy straight from the card
-                announce()
-                launched.add(cur)
-                started = launch_stager(src, dest)
-                continue
-            if fresh and st.get("state") in ("done", "nothing"):
-                if moved:                 # its GPS came with the batch
-                    break
-                print(f"== Snapshotting GPS data into {dest / 'GPS'}/")
-                update_gps(src, dest / "GPS")
-            else:
-                why = {"nospace": "Not enough NVMe space to stage"}.get(
-                    st.get("state"), f"Staging did not finish ({st.get('state', 'no status')})"
-                    if fresh else "Staging did not start")
-                failed += direct_backup(src, dest, why)
-            break
-
-        current = card_id(src) if here else None
-        stale = [(d, st) for d, st in copying if st.get("card") != current
-                 and time.time() - last_change(d) > ABANDONED_SECONDS]
-        if stale:
-            announce()
-            salvage(*stale[0])
-            continue
-        for d, _ in copying:
-            announce()
-            print(f"== Half-staged batch {d.name} kept — it resumes when the card "
-                  f"is back (or moves on its own after {ABANDONED_SECONDS // 60} min)")
-        break
-    return failed
+    return backup_card(src, dest)
 
 
 def main() -> None:
@@ -1081,7 +704,7 @@ def main() -> None:
         return
 
     if "--stage" in flags:
-        sys.exit(cron_stage(src, dest) if "--cron" in flags else stage_card(src, dest))
+        return                            # the NVMe stager is gone; old cron lines do nothing
 
     dest.mkdir(parents=True, exist_ok=True)
     failed = run_backup(src, dest)
@@ -1093,9 +716,7 @@ def main() -> None:
             print(f"  {f}")
         sys.exit(1)
     if announced:
-        print("Backup complete." if copied_clips or not any(
-            st.get("state") == "copying" for _, st in staged_batches())
-            else "Backup run ended — waiting for the card to finish staging.")
+        print("Backup complete.")
 
 
 if __name__ == "__main__":
