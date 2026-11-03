@@ -355,7 +355,9 @@ def verify_copied(src_dir: Path, dest_dir: Path, names: list[str],
     """Probe every clip just copied; re-fetch any that will not open.
 
     This runs while the card is still mounted, which is the only moment a bad
-    copy can be repaired from its source.
+    copy can be repaired from its source. It also runs after a copy that
+    failed part way (card pulled, reader dropped): a bad copy whose card is
+    gone is deleted, so the next run copies it again rather than keeping it.
     """
     unresolved = []
     checked = repaired = 0
@@ -365,6 +367,16 @@ def verify_copied(src_dir: Path, dest_dir: Path, names: list[str],
             continue
         checked += 1
         if clip_readable(dest_file):
+            continue
+        try:
+            on_card = (src_dir / rel).is_file()
+        except OSError:
+            on_card = False
+        if not on_card:
+            dest_file.unlink()
+            unresolved.append(rel)
+            print(f"  !! {rel} did not verify and the card is gone — removed; "
+                  f"the next run copies it again")
             continue
         tried = quarantine_count(quarantine, rel)
         if tried >= MAX_RECOPY_ATTEMPTS:
@@ -451,10 +463,10 @@ def backup_videos(src: Path, dest: Path) -> list[str]:
         copied_clips += len(names)
         if proc.wait() != 0:
             failed.append(f"{dirname}/ — not everything was copied (rsync exit code {proc.returncode})")
-            continue
+        # verify even after a failed copy: the clips that did arrive are kept
         for rel in verify_copied(src_dir, dest / dirname, names,
                                  dest / CORRUPT_LIST):
-            failed.append(f"{dirname}/{rel} — copied, but unreadable even after re-copy (see {CORRUPT_LIST})")
+            failed.append(f"{dirname}/{rel} — copied, but would not open (details above; repeats go to {CORRUPT_LIST})")
     return failed
 
 

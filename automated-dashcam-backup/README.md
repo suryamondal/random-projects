@@ -58,10 +58,11 @@ clip too many (found in a power-cut test, 2026-10-28).
    * Pruned names go to `pruned.txt`, so a file still on the card is never
      copied back in.
 3. **Copies the videos.** `rsync -au` of `Normal/ Event/ Parking/ Lapse/ Photo/`.
-4. **Verifies every copied clip** with `ffprobe`. A clip that will not open is
+4. **Verifies every copied clip** with `ffprobe`, also after a copy that failed part way (card pulled, reader dropped). A clip that will not open is
    re-fetched from the card (up to 3 attempts) into a `.refetch` file and only
    renamed into place once it verifies. Clips that still fail are logged in
-   `corrupt.txt`.
+   `corrupt.txt`. If the card is already gone, a bad copy is deleted
+   instead, so the next run copies it again.
 5. **Snapshots the GPS log.** `GPSData*.txt` is copied verbatim into `GPS/`,
    named by the timestamp of its first valid fix, so cards backed up in any
    order never overwrite each other.
