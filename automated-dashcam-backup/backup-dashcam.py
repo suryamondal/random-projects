@@ -46,7 +46,10 @@ import threading
 import time
 from pathlib import Path
 
-DEFAULT_SRC = "/media/surya/70MAI"
+# udisks mounts the card under /run/media/<user> since the 2026-11-04 OS
+# upgrade (kernel 7.0); it used /media/<user> before. Try both.
+SRC_CANDIDATES = ["/media/surya/70MAI", "/run/media/surya/70MAI"]
+DEFAULT_SRC = SRC_CANDIDATES[0]
 DEFAULT_DEST = "/media/surya/Surya_HDD_5/Jazz-Dashcam/70mai"
 VIDEO_DIRS = ["Normal", "Event", "Parking", "Lapse", "Photo"]
 # Storage cap for the whole backup directory, GPS/ and existing timelapses
@@ -701,7 +704,11 @@ def run_backup(src: Path, dest: Path) -> list[str]:
 def main() -> None:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
-    src = Path(args[0] if args else DEFAULT_SRC)
+    if args:
+        src = Path(args[0])
+    else:   # the first mount point that holds the camera's card
+        src = next((Path(c) for c in SRC_CANDIDATES
+                    if (Path(c) / CAMERA_MARKER).exists()), Path(DEFAULT_SRC))
     dest = Path(args[1] if len(args) > 1 else DEFAULT_DEST)
 
     if "--verify-all" in flags:

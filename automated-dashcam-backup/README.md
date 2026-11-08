@@ -81,7 +81,7 @@ Defaults are set at the top of the script:
 
 | | |
 |---|---|
-| `DEFAULT_SRC` | `/media/surya/70MAI` |
+| `SRC_CANDIDATES` | `/media/surya/70MAI`, `/run/media/surya/70MAI` (the first holding the camera's marker file is used) |
 | `DEFAULT_DEST` | `/media/surya/Surya_HDD_5/Jazz-Dashcam/70mai` |
 | `PRUNE_LIMIT_BYTES` | `1_250_000_000_000` (1.25 TB) |
 | `HDD_RESERVE` | `10_000_000_000` (10 GB) |
@@ -203,5 +203,11 @@ burned about 7 L more than the model explains (8 instead of 10 km/L).
 * **A `dd` stuck on a dying card ignores Ctrl-C and `kill -9`.** It sits in
   uninterruptible sleep; offline the device instead:
   `echo offline | sudo tee /sys/block/sdX/device/state`.
+* **The desktop can change where it mounts the card.** After the 2026-11-04
+  OS upgrade udisks mounted it at `/run/media/surya/70MAI` instead of
+  `/media/surya/70MAI`; with no card at the expected path every run is silent,
+  so a card sat in the reader for 36 minutes without a backup. The script now
+  checks both paths. If a card goes in and the log stays quiet, check
+  `findmnt | grep -i 70mai` first.
 * **Don't use `pgrep -f`/`pkill -f backup-dashcam`** from a shell whose own
   command line contains that string: it matches itself.
