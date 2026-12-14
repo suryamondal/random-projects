@@ -8,12 +8,8 @@
  * Library:  U8g2 (Library Manager: "U8g2" by oliver)
  *
  * How the time is saved
- *  1. Power-fail save (recommended): D2 senses USB 5V *before* a Schottky diode
- *     that feeds the board; a big capacitor after the diode keeps the MCU alive
- *     for ~50-100 ms after unplug. A falling edge on D2 saves immediately.
- *  2. Periodic save every SAVE_INTERVAL_S as a backup (also works with no
- *     power-fail hardware; then at most SAVE_INTERVAL_S seconds are lost per
- *     power cycle).
+ *  Elapsed time is saved every SAVE_INTERVAL_S, so at most that many seconds
+ *  are lost per power cycle (the timer then shows slightly more time left).
  *  Records go into a CRC-protected ring buffer spread across the whole 1 KB
  *  EEPROM, so wear is spread over 146 slots and a write torn by power loss
  *  is simply ignored (the previous record is still valid).
@@ -28,11 +24,9 @@
 
 // ---------------- Configuration ----------------
 const uint32_t LIMIT_SECONDS   = 3UL * 3600UL;  // 3 h = 64 GB card
-const uint16_t SAVE_INTERVAL_S = 30;            // backup save period
+const uint16_t SAVE_INTERVAL_S = 30;            // save period (seconds)
 const uint16_t RESET_HOLD_MS   = 3000;          // hold time to reset timer
-const uint8_t  PIN_POWER_SENSE = 2;             // INT0, USB 5V via divider
 const uint8_t  PIN_RESET_BTN   = 3;             // button to GND
-#define POWER_SENSE_ENABLED 1                   // 0 if D2 circuit not fitted
 // ------------------------------------------------
 
 U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
@@ -46,8 +40,8 @@ struct Record {
 const uint8_t  SLOT_SIZE = sizeof(Record);               // 7 bytes
 const uint16_t NUM_SLOTS = (E2END + 1) / SLOT_SIZE;      // 146 on ATmega328P
 
-volatile uint32_t gSeq      = 0;
-volatile uint16_t gNextSlot = 0;
+uint32_t gSeq      = 0;
+uint16_t gNextSlot = 0;
 
 static uint8_t crc8(const uint8_t *d, uint8_t n) {        // Dallas/Maxim CRC-8
   uint8_t crc = 0x5A;
@@ -63,33 +57,15 @@ static uint8_t crc8(const uint8_t *d, uint8_t n) {        // Dallas/Maxim CRC-8
   return crc;
 }
 
-// Writes one record byte by byte. Interrupts are blocked only for the few
-// cycles it takes to start each byte, so the power-fail ISR can still run
-// between bytes (it will write its own record into the next slot).
-static void writeRecordAt(uint16_t slot, uint32_t seq, uint16_t elapsed) {
+// Each save goes to the next slot, so a write torn by power loss never
+// damages the previous (still valid) record.
+static void saveElapsed(uint16_t elapsed) {
   Record r;
-  r.seq = seq;
+  r.seq = ++gSeq;
   r.elapsed = elapsed;
   r.crc = crc8((const uint8_t *)&r, sizeof(Record) - 1);
-  const uint8_t *p = (const uint8_t *)&r;
-  uint8_t *addr = (uint8_t *)(slot * SLOT_SIZE);
-  for (uint8_t i = 0; i < SLOT_SIZE; i++, addr++) {
-    eeprom_busy_wait();
-    uint8_t sreg = SREG;
-    cli();
-    if (eeprom_read_byte(addr) != p[i]) eeprom_write_byte(addr, p[i]);
-    SREG = sreg;
-  }
-}
-
-static void saveElapsed(uint16_t elapsed) {
-  uint8_t sreg = SREG;
-  cli();
-  uint16_t slot = gNextSlot;
-  gNextSlot = (slot + 1) % NUM_SLOTS;
-  uint32_t seq = ++gSeq;
-  SREG = sreg;
-  writeRecordAt(slot, seq, elapsed);
+  eeprom_update_block(&r, (void *)(gNextSlot * SLOT_SIZE), sizeof(Record));
+  gNextSlot = (gNextSlot + 1) % NUM_SLOTS;
 }
 
 static uint16_t loadElapsed() {
@@ -115,55 +91,25 @@ static uint16_t loadElapsed() {
 }
 
 // ---------------- Timekeeping ----------------
-volatile uint16_t gElapsed = 0;   // whole seconds
-volatile uint16_t gMsAccum = 0;   // sub-second remainder
+uint16_t gElapsed = 0;   // whole seconds
+uint16_t gMsAccum = 0;   // sub-second remainder
 uint32_t lastMs = 0;
 uint16_t lastSaved = 0;
-volatile bool gPowerFailSaved = false;
-
-static uint16_t elapsedRounded() {  // call with interrupts off or from ISR
-  uint16_t e = gElapsed;
-  if (gMsAccum >= 500 && e < 0xFFFF) e++;
-  return e;
-}
-
-#if POWER_SENSE_ENABLED
-void onPowerFail() {
-  if (gPowerFailSaved) return;
-  gPowerFailSaved = true;
-  saveElapsed(elapsedRounded());
-}
-#endif
 
 static void tick() {
   uint32_t now = millis();
-  uint32_t delta = now - lastMs;
+  uint32_t acc = gMsAccum + (now - lastMs);
   lastMs = now;
-  uint8_t sreg = SREG;
-  cli();
-  uint32_t acc = gMsAccum + delta;
   while (acc >= 1000) {
     acc -= 1000;
     if (gElapsed < 0xFFFF) gElapsed++;
   }
   gMsAccum = acc;
-  SREG = sreg;
-}
-
-static uint16_t readElapsed() {
-  uint8_t sreg = SREG;
-  cli();
-  uint16_t e = gElapsed;
-  SREG = sreg;
-  return e;
 }
 
 static void resetTimer() {
-  uint8_t sreg = SREG;
-  cli();
   gElapsed = 0;
   gMsAccum = 0;
-  SREG = sreg;
   saveElapsed(0);
   lastSaved = 0;
 }
@@ -224,30 +170,14 @@ void setup() {
   oled.setBusClock(400000);
   oled.setContrast(255);
 
-#if POWER_SENSE_ENABLED
-  pinMode(PIN_POWER_SENSE, INPUT);
-  attachInterrupt(digitalPinToInterrupt(PIN_POWER_SENSE), onPowerFail, FALLING);
-#endif
-
   lastMs = millis();
 }
 
 void loop() {
-#if POWER_SENSE_ENABLED
-  if (gPowerFailSaved) {
-    // Saved already; we are running on the capacitor. Cut display current
-    // and wait. If USB comes back without a brown-out reset, carry on.
-    oled.setPowerSave(1);
-    while (digitalRead(PIN_POWER_SENSE) == LOW) { }
-    oled.setPowerSave(0);
-    gPowerFailSaved = false;
-  }
-#endif
-
   tick();
-  uint16_t elapsed = readElapsed();
+  uint16_t elapsed = gElapsed;
 
-  // Backup periodic save
+  // Periodic save
   if ((uint16_t)(elapsed - lastSaved) >= SAVE_INTERVAL_S) {
     saveElapsed(elapsed);
     lastSaved = elapsed;
