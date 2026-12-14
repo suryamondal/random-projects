@@ -26,8 +26,8 @@ Button: D3 ── button ── GND
 Notes
 - Feed **VCC**, not RAW. RAW goes through the on-board regulator, which needs more than 5 V.
 - A4/A5 are the two pins on the inner edge of the Pro Mini (on some clones they sit near the corner).
-- The time is saved every 30 s, so up to 30 s can be lost per power cycle. When that happens
-  the timer shows slightly *more* time left than is true, so allow a little margin.
+- The time is saved every 30 s, so 0–30 s can go uncounted per power cycle. To make up for it,
+  15 s (the average loss) is taken off the time left at every power-up (`POWER_UP_ADD_S`).
 
 ## Build / upload
 - Library: **U8g2** (Library Manager)
@@ -44,6 +44,7 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -p /dev/ttyUSB0 us
 |---|---|---|
 | `LIMIT_SECONDS` | 10800 (3 h) | Countdown length |
 | `SAVE_INTERVAL_S` | 30 | Save period (set 60 for 1 min) |
+| `POWER_UP_ADD_S` | 15 | Seconds added to the elapsed time at each power-up |
 | `RESET_HOLD_MS` | 3000 | Button hold time to reset |
 
 ## Accuracy and EEPROM life

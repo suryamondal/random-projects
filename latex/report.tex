@@ -63,7 +63,8 @@ picks up where it left off every time the vehicle is started.
 \begin{itemize}[nosep]
   \item Counts down \SI{3}{h} of powered time, displayed as \texttt{H:MM:SS}
         with a bar showing time left.
-  \item Resumes after power loss; at most \SI{30}{s} is lost per power cycle.
+  \item Resumes after power loss, taking \SI{15}{s} off the time left at each
+        power-up to make up for time not yet saved.
   \item At zero, rolls over to \texttt{3:00:00}, increments a \textsc{full}
         count and inverts the whole display.
   \item Hold the reset button for \SI{3}{s} to start a new card.
@@ -282,8 +283,18 @@ EEPROM field.
 
 \section{Saving across power loss}
 Every \SI{30}{s} the elapsed time is written to EEPROM. When the vehicle is
-switched off, the timer loses at most the time since the last save, so it
-shows slightly \emph{more} time left than is true.
+switched off, the time since the last save---anywhere from 0 to
+\SI{30}{s}---has not been saved and would otherwise go uncounted.
+
+To make up for this, every time the timer powers up and finds a saved
+time, it adds \texttt{POWER\_UP\_ADD\_S} = \SI{15}{s}, the average
+loss, and saves the result straight away. The adjusted time therefore
+survives even if power drops again before the next regular save. After a
+fresh EEPROM (nothing saved yet) no time is added.
+
+Each power cycle is thus off by at most $\pm$\SI{15}{s}, and over many
+trips the errors average out instead of all piling up in one
+direction.
 
 Each save is a 9-byte record:
 
@@ -334,6 +345,7 @@ Constant & Default & Meaning \\
 \midrule
 \texttt{LIMIT\_SECONDS}   & 10800 (\SI{3}{h}) & Countdown length \\
 \texttt{SAVE\_INTERVAL\_S} & 30               & Seconds between EEPROM saves \\
+\texttt{POWER\_UP\_ADD\_S}  & 15               & Seconds added at each power-up \\
 \texttt{RESET\_HOLD\_MS}   & 3000             & Button hold time to reset \\
 \texttt{PIN\_RESET\_BTN}   & 3                & Reset button pin \\
 \bottomrule
@@ -378,9 +390,11 @@ two sources at once.
         Boards with a ceramic resonator can drift by up to $\pm$0.5\,\%,
         about $\pm$\SI{1}{min} over \SI{3}{h}. Boards with a crystal are
         much closer.
-  \item \textbf{Lost time per power cycle.} Up to \SI{30}{s} per power
-        cycle. With many short trips this adds up, so allow some margin or
-        lower \texttt{LIMIT\_SECONDS} (for example to \SI{2}{h}\,\SI{50}{min}).
+  \item \textbf{Power-cycle error.} Each power cycle can be off by up to
+        $\pm$\SI{15}{s}, since the true unsaved time is anywhere from 0 to
+        \SI{30}{s} and \SI{15}{s} is added. Over many trips these errors
+        largely cancel. Brief power dips (for example while cranking the
+        engine) also count as power cycles and add \SI{15}{s} each.
   \item \textbf{Powered time, not recorded time.} The timer measures how
         long the cable is powered. If the dashcam records at a different
         rate (resolution, parking mode, event files), the \SI{3}{h} figure

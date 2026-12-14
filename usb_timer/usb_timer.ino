@@ -10,8 +10,9 @@
  * Library:  U8g2 (Library Manager: "U8g2" by oliver)
  *
  * How the time is saved
- *  Elapsed time is saved every SAVE_INTERVAL_S, so at most that many seconds
- *  are lost per power cycle (the timer then shows slightly more time left).
+ *  Elapsed time is saved every SAVE_INTERVAL_S, so 0-30 s are lost per power
+ *  cycle. To make up for it, POWER_UP_ADD_S (15 s, the average loss) is added
+ *  at every power-up.
  *  Records go into a CRC-protected ring buffer spread across the whole 1 KB
  *  EEPROM, so wear is spread over 113 slots and a write torn by power loss
  *  is simply ignored (the previous record is still valid).
@@ -28,6 +29,8 @@
 // ---------------- Configuration ----------------
 const uint32_t LIMIT_SECONDS   = 3UL * 3600UL;  // 3 h = 64 GB card
 const uint16_t SAVE_INTERVAL_S = 30;            // save period (seconds)
+const uint16_t POWER_UP_ADD_S  = 15;            // added at each power-up to make
+                                                // up for the unsaved 0-30 s
 const uint16_t RESET_HOLD_MS   = 3000;          // hold time to reset timer
 const uint8_t  PIN_RESET_BTN   = 3;             // button to GND
 // ------------------------------------------------
@@ -71,7 +74,7 @@ static void saveElapsed(uint32_t elapsed) {
   gNextSlot = (gNextSlot + 1) % NUM_SLOTS;
 }
 
-static uint32_t loadElapsed() {
+static uint32_t loadElapsed(bool *found_out) {
   bool found = false;
   uint32_t bestSeq = 0;
   uint16_t bestSlot = 0;
@@ -88,6 +91,7 @@ static uint32_t loadElapsed() {
       bestElapsed = r.elapsed;
     }
   }
+  *found_out = found;
   if (!found) return 0;
   gSeq = bestSeq;
   gNextSlot = (bestSlot + 1) % NUM_SLOTS;
@@ -135,7 +139,15 @@ static void drawScreen(uint32_t elapsed, bool resetPending, uint16_t holdMs) {
 void setup() {
   pinMode(PIN_RESET_BTN, INPUT_PULLUP);
 
-  gElapsed = loadElapsed();
+  bool resumed;
+  gElapsed = loadElapsed(&resumed);
+  if (resumed) {
+    // Up to SAVE_INTERVAL_S was counted but not saved before power went
+    // down; add the average (half the interval) and save it at once so the
+    // adjustment is kept even if power drops again before the next save.
+    gElapsed += POWER_UP_ADD_S;
+    saveElapsed(gElapsed);
+  }
   lastSaved = gElapsed;
 
   oled.begin();
