@@ -43,15 +43,15 @@ int main(void) {
   u8g2_Setup_ssd1306_128x32_univision_f(&u, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   const uint32_t L = 3UL * 3600UL;
 
-  struct { const char *name; uint32_t elapsed; int hold; uint16_t holdMs; } s[] = {
+  struct { const char *name; uint32_t elapsed; int prompt; uint16_t promptLeftMs; } s[] = {
     {"normal",       2 * 3600 + 15 * 60 + 7,  0, 0},  /* 0:44:53 left      */
     {"count-1",      L + 5,                   0, 0},  /* first rollover: inverted */
     {"count-2",      2 * L + 3600,            0, 0},  /* second: normal again     */
     {"count-12",     12 * L + 600,            0, 0},
-    {"hold",         5000,                    1, 1800},
+    {"prompt",       5000,                    1, 3500},
   };
   for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++) {
-    int inv = scr_draw(&u, s[i].elapsed, L, s[i].hold, s[i].holdMs, 3000);
+    int inv = scr_draw(&u, s[i].elapsed, L, s[i].prompt, s[i].promptLeftMs, 6000);
     dump(&u, s[i].name, inv);
   }
   return 0;

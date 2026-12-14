@@ -67,7 +67,8 @@ picks up where it left off every time the vehicle is started.
         power-up to make up for time not yet saved.
   \item At zero, rolls over to \texttt{3:00:00}, increments a \textsc{full}
         count and inverts the whole display.
-  \item Hold the reset button for \SI{3}{s} to start a new card.
+  \item Press the Pro Mini's own RESET button twice to start a new card;
+        no extra button is needed.
   \item Powered from the dashcam's own USB cable; no battery.
 \end{itemize}
 
@@ -85,7 +86,6 @@ Part & Description & Qty \\
 Arduino Pro Mini & ATmega328P, \SI{5}{V} / \SI{16}{MHz} & 1 \\
 OLED display     & 0.91\," 128$\times$32, SSD1306 controller, I\textsuperscript{2}C & 1 \\
 USB cable        & USB-A male to USB-A female extension, cut in the middle & 1 \\
-Push button      & Momentary tactile switch (reset) & 1 \\
 Hook-up wire, heat-shrink, enclosure & --- & --- \\
 \bottomrule
 \end{tabularx}
@@ -144,7 +144,6 @@ tapped to power the Pro Mini.
   \node[pinlbl, anchor=east] at (9.4,9.4)  {GND};
   \node[pinlbl, anchor=east] at (9.4,8.8)  {A5};
   \node[pinlbl, anchor=east] at (9.4,8.2)  {A4};
-  \node[pinlbl, anchor=east] at (9.4,6.4)  {D3};
 
   % ---------------- Power taps ----------------
   \draw[vbus] (4.2,3.6) node[splice]{} -- (4.2,9.6) -- (5.5,9.6);
@@ -171,14 +170,14 @@ tapped to power the Pro Mini.
   \draw[sda]  (9.5,8.2)  -- (12,8.2);
   \foreach \y in {10.0,9.4,8.8,8.2} { \node[pin] at (9.5,\y) {}; \node[pin] at (12,\y) {}; }
 
-  % ---------------- Reset button ----------------
-  \draw[sig] (9.5,6.4) -- (11,6.4);
-  \draw[line width=1.2pt] (11,6.4) to[push button, l=\scriptsize Reset] (13,6.4);
-  \draw[gnd] (13,6.4) -- (14.2,6.4) -- (14.2,6.0) node[ground]{};
-  \node[font=\scriptsize, right] at (14.25,5.75) {GND};
-  \node[pin] at (9.5,6.4) {};
-  \node[font=\scriptsize, align=center] at (12,5.55)
-    {hold 3\,s to reset timer\\(internal pull-up, no resistor)};
+  % ---------------- On-board RESET button ----------------
+  \draw[fill=gray!25, rounded corners=1pt] (8.45,5.85) rectangle (9.25,6.55);
+  \draw[fill=gray!70] (8.85,6.2) circle (0.22);
+  \node[pinlbl, anchor=east] at (8.4,6.2) {RESET};
+  \draw[gray, -latex] (11.2,6.2)
+    node[right, font=\scriptsize, text=black, align=left]
+      {on-board RESET button:\\press, then press again\\to clear the timer}
+    -- (9.3,6.2);
 \end{circuitikz}
 }
 \caption{Wiring diagram}
@@ -197,7 +196,6 @@ Pro Mini VCC         & OLED VCC                       & red \\
 Pro Mini GND         & OLED GND                       & black \\
 Pro Mini A5          & OLED SCL                       & violet \\
 Pro Mini A4          & OLED SDA                       & cyan \\
-Pro Mini D3          & push button, other leg to GND  & orange \\
 USB white / green    & rejoined straight through      & --- \\
 \bottomrule
 \end{tabular}
@@ -217,8 +215,9 @@ USB white / green    & rejoined straight through      & --- \\
         sit near a corner.
   \item OLED pin order differs between modules (GND--VCC--SCL--SDA is
         common). Wire by the labels printed on the module.
-  \item The button needs no resistor; the firmware enables the internal
-        pull-up on D3.
+  \item No separate reset button is needed: the timer is cleared with the
+        Pro Mini's on-board RESET button (Section~\ref{sec:clear}). Mount the
+        board so that button can be reached.
 \end{itemize}
 
 %======================================================================
@@ -255,12 +254,15 @@ different from how it looked a moment before.
 \oled{count-2}{Second rollover (count 2): display back to normal}
 \oled{count-12}{Two-digit counts use a narrower font (shown: 12 rollovers, normal)}
 
-\section{Reset}
-Holding the button shows a bar that fills over \SI{3}{s}. Releasing early
-cancels the reset. When the bar is full the time returns to
-\texttt{3:00:00} and the count to zero.
+\section{Clearing the timer}
+Pressing the Pro Mini's RESET button restarts the board, which carries on
+with the exact time and then asks for a second press. The bar shows how
+long is left to make it. A second press while the prompt is shown clears
+the time to \texttt{3:00:00} and the count to zero. If no second press
+comes, the prompt disappears after a few seconds and the timer carries on
+as before.
 
-\oled{hold}{Reset button held}
+\oled{prompt}{After one press of RESET}
 
 %======================================================================
 \chapter{Firmware}
@@ -326,6 +328,33 @@ This design has two benefits:
         in a different slot, is still valid.
 \end{description}
 
+\section{Clearing with the on-board RESET button}
+\label{sec:clear}
+The Pro Mini's RESET button cannot be read like an input: pressing it
+restarts the microcontroller. The firmware instead works out at start-up
+\emph{why} it started.
+
+The ATmega328P's RAM keeps its contents through a reset as long as power
+stays on, but holds random data after power-up. While running, the firmware
+keeps a small block in a \texttt{.noinit} RAM section (not cleared at
+start-up) holding a magic number, the exact elapsed time, an
+\emph{armed} flag and a check word. At start-up:
+
+\begin{description}
+  \item[Block not valid --- power-up.] Resume from EEPROM and add
+        \SI{15}{s}, as above.
+  \item[Block valid, not armed --- first RESET press.] Resume with the
+        exact time from RAM (nothing is lost, nothing is added) and show
+        \texttt{PRESS RESET AGAIN}. From \SI{1}{s} to \SI{6}{s} after
+        start-up the block is marked \emph{armed}.
+  \item[Block valid and armed --- second press.] Clear the timer to zero
+        and save at once.
+\end{description}
+
+The \SI{1}{s} lower limit means two supply dips in quick succession (for
+example while cranking the engine) cannot clear the timer, even if the
+first dip reset the board without wiping its RAM.
+
 \section{Display code}
 All drawing is in \texttt{usb\_timer/screen.h}, written against the U8g2 C
 API. The sketch calls it with the Arduino's display object; the report's
@@ -346,8 +375,8 @@ Constant & Default & Meaning \\
 \texttt{LIMIT\_SECONDS}   & 10800 (\SI{3}{h}) & Countdown length \\
 \texttt{SAVE\_INTERVAL\_S} & 30               & Seconds between EEPROM saves \\
 \texttt{POWER\_UP\_ADD\_S}  & 15               & Seconds added at each power-up \\
-\texttt{RESET\_HOLD\_MS}   & 3000             & Button hold time to reset \\
-\texttt{PIN\_RESET\_BTN}   & 3                & Reset button pin \\
+\texttt{CLEAR\_MIN\_MS}    & 1000             & Second RESET press accepted from\ldots \\
+\texttt{CLEAR\_WINDOW\_MS} & 6000             & \ldots until this long after start-up \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -372,7 +401,8 @@ two sources at once.
 
 \begin{enumerate}
   \item Insert a freshly formatted card in the dashcam.
-  \item Hold the reset button for \SI{3}{s}; the display shows
+  \item Press the Pro Mini's RESET button, wait for
+        \texttt{PRESS RESET AGAIN}, and press it again; the display shows
         \texttt{3:00:00}.
   \item Drive as normal. The timer counts down whenever the dashcam is
         powered and pauses when it is not.

@@ -3,13 +3,13 @@
 Counts down from 3:00:00 while the dashcam is powered and resumes after power loss.
 At 0 it rolls over to 3:00:00, a "FULL" count goes up by one and the whole display inverts
 (it flips between normal and inverted at each rollover). The report (`latex/`) shows every screen.
-To reset after a card swap, hold the button for 3 s.
+To clear after a card swap, press the Pro Mini's own RESET button, then press it again
+while the screen says PRESS RESET AGAIN. One press on its own changes nothing.
 
 ## Parts
 - Arduino Pro Mini 5V/16 MHz
 - 0.91" 128x32 SSD1306 I2C OLED
 - USB male-to-female cable (cut in the middle)
-- Tactile push button (for reset)
 
 ## Wiring
 
@@ -20,7 +20,6 @@ USB cable (cut)                          Pro Mini
  GREEN / WHITE (data) ── rejoin straight through (not used)
 
 OLED:   VCC → VCC,  GND → GND,  SDA → A4,  SCL → A5
-Button: D3 ── button ── GND
 ```
 
 Notes
@@ -45,7 +44,8 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -p /dev/ttyUSB0 us
 | `LIMIT_SECONDS` | 10800 (3 h) | Countdown length |
 | `SAVE_INTERVAL_S` | 30 | Save period (set 60 for 1 min) |
 | `POWER_UP_ADD_S` | 15 | Seconds added to the elapsed time at each power-up |
-| `RESET_HOLD_MS` | 3000 | Button hold time to reset |
+| `CLEAR_MIN_MS` | 1000 | Second RESET press accepted from (ms after start-up)… |
+| `CLEAR_WINDOW_MS` | 6000 | …until this long after start-up |
 
 ## Accuracy and EEPROM life
 - Timing comes from the Pro Mini's clock. Boards with a ceramic resonator can drift ±0.5 %,

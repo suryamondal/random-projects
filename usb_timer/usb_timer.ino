@@ -17,7 +17,15 @@
  *  EEPROM, so wear is spread over 113 slots and a write torn by power loss
  *  is simply ignored (the previous record is still valid).
  *
- * Reset (after swapping/formatting the card): hold the button on D3 for 3 s.
+ * Clearing the timer (after swapping the card) uses the Pro Mini's own RESET
+ * button: press it once, the screen asks to press again, and a second press
+ * between CLEAR_MIN_MS and CLEAR_WINDOW_MS later clears the timer. A single
+ * press just restarts the board and carries on with the exact time from RAM.
+ *
+ * Telling a RESET press from a power-up: SRAM keeps its contents through a
+ * reset but not through power loss. The live time is mirrored into a
+ * .noinit RAM block with a magic number and a check word; if that block is
+ * intact at start-up, the board was reset with power on (the button).
  */
 
 #include <Arduino.h>
@@ -31,8 +39,8 @@ const uint32_t LIMIT_SECONDS   = 3UL * 3600UL;  // 3 h = 64 GB card
 const uint16_t SAVE_INTERVAL_S = 30;            // save period (seconds)
 const uint16_t POWER_UP_ADD_S  = 15;            // added at each power-up to make
                                                 // up for the unsaved 0-30 s
-const uint16_t RESET_HOLD_MS   = 3000;          // hold time to reset timer
-const uint8_t  PIN_RESET_BTN   = 3;             // button to GND
+const uint16_t CLEAR_MIN_MS    = 1000;          // 2nd RESET press accepted from...
+const uint16_t CLEAR_WINDOW_MS = 6000;          // ...to this long after the 1st
 // ------------------------------------------------
 
 U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
@@ -122,12 +130,37 @@ static void resetTimer() {
   lastSaved = 0;
 }
 
+// ---------------- RESET-button detection (survives reset, not power-off) ----
+const uint32_t RAM_MAGIC = 0x55D7C0DEUL;
+struct RamState {
+  uint32_t magic;
+  uint32_t elapsed;
+  uint16_t msAccum;
+  uint8_t  armed;     // 1 = first press seen, waiting for a second press
+  uint32_t check;     // ~(magic ^ elapsed ^ msAccum ^ armed)
+};
+RamState gRam __attribute__((section(".noinit")));
+
+static uint32_t ramCheck() {
+  return ~(gRam.magic ^ gRam.elapsed ^ gRam.msAccum ^ gRam.armed);
+}
+static bool ramValid() {
+  return gRam.magic == RAM_MAGIC && gRam.check == ramCheck();
+}
+static void ramStore(uint8_t armed) {
+  gRam.magic = RAM_MAGIC;
+  gRam.elapsed = gElapsed;
+  gRam.msAccum = gMsAccum;
+  gRam.armed = armed;
+  gRam.check = ramCheck();
+}
+
 // ---------------- Display ----------------
 // Drawing lives in screen.h so the report can render the same screens.
-static void drawScreen(uint32_t elapsed, bool resetPending, uint16_t holdMs) {
+static void drawScreen(uint32_t elapsed, bool prompt, uint16_t promptLeftMs) {
   static bool inverted = false;
   bool inv = scr_draw(oled.getU8g2(), elapsed, LIMIT_SECONDS,
-                      resetPending, holdMs, RESET_HOLD_MS);
+                      prompt, promptLeftMs, CLEAR_WINDOW_MS);
   oled.sendBuffer();
   if (inv != inverted) {                 // SSD1306: A7 = invert, A6 = normal
     oled.sendF("c", inv ? 0xA7 : 0xA6);
@@ -136,17 +169,34 @@ static void drawScreen(uint32_t elapsed, bool resetPending, uint16_t holdMs) {
 }
 
 // ---------------- Main ----------------
-void setup() {
-  pinMode(PIN_RESET_BTN, INPUT_PULLUP);
+bool gPrompt = false;    // showing "press RESET again to clear"
 
-  bool resumed;
-  gElapsed = loadElapsed(&resumed);
-  if (resumed) {
-    // Up to SAVE_INTERVAL_S was counted but not saved before power went
-    // down; add the average (half the interval) and save it at once so the
-    // adjustment is kept even if power drops again before the next save.
-    gElapsed += POWER_UP_ADD_S;
-    saveElapsed(gElapsed);
+void setup() {
+  if (ramValid()) {
+    // RESET button (power stayed on): RAM has the exact time.
+    gElapsed = gRam.elapsed;
+    gMsAccum = gRam.msAccum;
+    bool found;
+    loadElapsed(&found);                 // only to find the next EEPROM slot
+    if (gRam.armed) {
+      resetTimer();                      // second press: clear
+      ramStore(0);
+    } else {
+      gPrompt = true;                    // first press: ask for a second
+      ramStore(1);
+    }
+  } else {
+    // Power-up: resume from EEPROM.
+    bool resumed;
+    gElapsed = loadElapsed(&resumed);
+    if (resumed) {
+      // Up to SAVE_INTERVAL_S was counted but not saved before power went
+      // down; add the average (half the interval) and save it at once so the
+      // adjustment is kept even if power drops again before the next save.
+      gElapsed += POWER_UP_ADD_S;
+      saveElapsed(gElapsed);
+    }
+    ramStore(0);
   }
   lastSaved = gElapsed;
 
@@ -167,30 +217,22 @@ void loop() {
     lastSaved = elapsed;
   }
 
-  // Reset button: hold for RESET_HOLD_MS
-  static uint32_t pressStart = 0;
-  static bool pressing = false, didReset = false;
-  uint16_t holdMs = 0;
-  if (digitalRead(PIN_RESET_BTN) == LOW) {
-    if (!pressing) { pressing = true; pressStart = millis(); }
-    holdMs = millis() - pressStart;
-    if (!didReset && holdMs >= RESET_HOLD_MS) {
-      resetTimer();
-      didReset = true;
-      elapsed = 0;
-    }
-  } else {
-    pressing = false;
-    didReset = false;
-  }
-  bool showHold = pressing && !didReset && holdMs > 200;
+  // Second RESET press is accepted only between CLEAR_MIN_MS and
+  // CLEAR_WINDOW_MS after the first, so two quick supply dips (engine
+  // cranking) cannot clear the timer.
+  uint32_t now = millis();
+  bool armed = gPrompt && now >= CLEAR_MIN_MS && now < CLEAR_WINDOW_MS;
+  if (gPrompt && now >= CLEAR_WINDOW_MS) gPrompt = false;
+  ramStore(armed);
 
   // Redraw on change only
   static uint32_t lastDrawn = 0xFFFFFFFFUL;
-  static bool lastHold = false;
-  if (elapsed != lastDrawn || showHold || showHold != lastHold) {
-    drawScreen(elapsed, showHold, holdMs);
+  static uint16_t lastPromptS = 0xFFFF;
+  uint16_t promptLeftMs = gPrompt ? CLEAR_WINDOW_MS - now : 0;
+  uint16_t promptS = gPrompt ? promptLeftMs / 100 : 0xFFFF;  // bar steps
+  if (elapsed != lastDrawn || promptS != lastPromptS) {
+    drawScreen(elapsed, gPrompt, promptLeftMs);
     lastDrawn = elapsed;
-    lastHold = showHold;
+    lastPromptS = promptS;
   }
 }

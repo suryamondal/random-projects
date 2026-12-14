@@ -18,20 +18,23 @@ static void scr_center(u8g2_t *u, const char *txt, int x0, int x1, int baseline)
 }
 
 // elapsed: seconds since reset; every `limit` seconds is one rollover.
+// prompt:  after a RESET press, ask for a second press; the bar shows the
+//          time left (promptLeftMs of promptTotalMs) to make it.
 // Returns true when the whole display should be shown inverted: the display
 // inverts at every rollover (odd counts inverted, even counts normal).
 static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t limit,
-                     bool resetPending, uint16_t holdMs, uint16_t holdTotalMs) {
+                     bool prompt, uint16_t promptLeftMs, uint16_t promptTotalMs) {
   char buf[16];
   u8g2_ClearBuffer(u);
   u8g2_SetDrawColor(u, 1);
 
-  if (resetPending) {
-    u8g2_SetFont(u, u8g2_font_helvB10_tr);
-    scr_center(u, "HOLD TO RESET", 0, 128, 13);
-    int w = (uint32_t)holdMs * 124 / holdTotalMs;
-    u8g2_DrawFrame(u, 0, 20, 128, 10);
-    u8g2_DrawBox(u, 2, 22, w, 6);
+  if (prompt) {
+    u8g2_SetFont(u, u8g2_font_helvB08_tr);
+    scr_center(u, "PRESS RESET AGAIN", 0, 128, 9);
+    scr_center(u, "TO CLEAR THE TIMER", 0, 128, 20);
+    int w = (uint32_t)promptLeftMs * 124 / promptTotalMs;
+    u8g2_DrawFrame(u, 0, 25, 128, 7);
+    u8g2_DrawBox(u, 2, 27, w, 3);
     return false;
   }
 
