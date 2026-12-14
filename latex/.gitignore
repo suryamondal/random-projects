@@ -6,3 +6,4 @@
 *.synctex.gz
 *.pdf
 *.toc
+build/

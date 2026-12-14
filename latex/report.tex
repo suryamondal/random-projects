@@ -49,9 +49,11 @@
 A dashcam writing to a \SI{64}{GB} memory card fills it in about three
 hours of recording. The timer in this report sits in series with the
 dashcam's USB power cable and counts down from \texttt{3:00:00} for as long
-as the cable is powered. When the count reaches zero the display shows
-\texttt{CARD FULL}, so the card can be swapped or offloaded before old
-footage is overwritten.
+as the cable is powered. When the count reaches zero the card is full and
+the dashcam starts overwriting its oldest footage. The timer then rolls
+over to \texttt{3:00:00}, adds one to a \textsc{full} count, and flashes so
+that the rollover cannot be missed. The count shows how many times the card
+has been filled since it was last swapped.
 
 The count survives power loss: the elapsed time is stored in the
 microcontroller's EEPROM and restored when power returns, so the timer
@@ -62,8 +64,8 @@ picks up where it left off every time the vehicle is started.
   \item Counts down \SI{3}{h} of powered time, displayed as \texttt{H:MM:SS}
         with a bar showing time left.
   \item Resumes after power loss; at most \SI{30}{s} is lost per power cycle.
-  \item After zero, alternates between \texttt{CARD FULL} and the overtime
-        (\texttt{+H:MM:SS}).
+  \item At zero, rolls over to \texttt{3:00:00} and increments a blinking
+        \textsc{full} count; the whole screen flashes for \SI{30}{s}.
   \item Hold the reset button for \SI{3}{s} to start a new card.
   \item Powered from the dashcam's own USB cable; no battery.
 \end{itemize}
@@ -219,6 +221,54 @@ USB white / green    & rejoined straight through      & --- \\
 \end{itemize}
 
 %======================================================================
+\chapter{Display}
+\label{ch:display}
+
+The screens below are rendered from the firmware's own drawing code, pixel
+for pixel, at the display's 128$\times$32 resolution.
+
+\newcommand{\oled}[2]{%
+  \par\noindent\begin{minipage}{\linewidth}\centering
+    \includegraphics[width=0.78\linewidth]{build/#1.png}\\[3pt]
+    {\small #2}
+  \end{minipage}\par\vspace{10pt}}
+
+\section{Counting down}
+Time left on the current card, with a bar along the bottom that shrinks as
+the card fills.
+
+\oled{normal}{Normal: 0:44:53 left on the card}
+
+\section{Rollover}
+When the time reaches zero the card is full and the dashcam starts
+overwriting its oldest footage. The timer starts again from
+\texttt{3:00:00} and the \textsc{full} badge appears on the left with the
+number of rollovers. To make sure the rollover is noticed:
+
+\begin{itemize}
+  \item for the first \SI{30}{s} the \textbf{whole screen flashes},
+        alternating every second between the two frames below;
+  \item after that the \textbf{badge keeps blinking} every second, between
+        filled and outlined, for as long as the count is above zero.
+\end{itemize}
+
+\oled{flash-on}{Rollover flash, inverted frame}
+\oled{flash-off}{Rollover flash, normal frame}
+
+\section{After the flash}
+
+\oled{count-a}{Card filled once: badge filled\ldots}
+\oled{count-b}{\ldots and outlined, alternating every second}
+\oled{count-12}{Two-digit counts use a narrower font (shown: 12 rollovers)}
+
+\section{Reset}
+Holding the button shows a bar that fills over \SI{3}{s}. Releasing early
+cancels the reset. When the bar is full the time returns to
+\texttt{3:00:00} and the count to zero.
+
+\oled{hold}{Reset button held}
+
+%======================================================================
 \chapter{Firmware}
 
 The firmware is \texttt{usb\_timer/usb\_timer.ino}. It uses the
@@ -227,15 +277,22 @@ The firmware is \texttt{usb\_timer/usb\_timer.ino}. It uses the
 \section{Timekeeping}
 The timer counts whole seconds using \texttt{millis()}, carrying the
 sub-second remainder from one loop pass to the next so that no time is
-dropped. The elapsed time is held as a 16-bit number of seconds; the time
-left is \texttt{LIMIT\_SECONDS} minus the elapsed time.
+dropped. The elapsed time is held as a 32-bit number of seconds and is
+never wrapped; the \textsc{full} count and the time left are derived from it:
+\[
+  \text{count} = \left\lfloor \frac{\text{elapsed}}{\text{limit}} \right\rfloor,
+  \qquad
+  \text{time left} = \text{limit} - (\text{elapsed} \bmod \text{limit}).
+\]
+So the count is saved and restored along with the time, with no extra
+EEPROM field.
 
 \section{Saving across power loss}
 Every \SI{30}{s} the elapsed time is written to EEPROM. When the vehicle is
 switched off, the timer loses at most the time since the last save, so it
 shows slightly \emph{more} time left than is true.
 
-Each save is a 7-byte record:
+Each save is a 9-byte record:
 
 \begin{center}
 \begin{tabular}{@{}lll@{}}
@@ -243,13 +300,13 @@ Each save is a 7-byte record:
 Field & Size & Meaning \\
 \midrule
 \texttt{seq}     & 4 bytes & Save counter; the highest valid value is the newest \\
-\texttt{elapsed} & 2 bytes & Seconds counted since the last reset \\
+\texttt{elapsed} & 4 bytes & Seconds counted since the last reset \\
 \texttt{crc}     & 1 byte  & CRC-8 of the other six bytes \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Records are written in turn to 146 slots that fill the 1\,KB EEPROM, a
+Records are written in turn to 113 slots that fill the 1\,KB EEPROM, a
 ring buffer. At power-up the firmware reads every slot, discards slots that
 are blank or fail the CRC check, and resumes from the one with the highest
 \texttt{seq}.
@@ -257,7 +314,7 @@ are blank or fail the CRC check, and resumes from the one with the highest
 This design has two benefits:
 \begin{description}
   \item[Wear levelling.] One save every \SI{30}{s} is 360 saves per 3-hour
-        card, or about 2.5 writes per slot. The EEPROM is rated for
+        card, or about 3.2 writes per slot. The EEPROM is rated for
         100\,000 writes per cell, so it will last for tens of thousands of
         cards.
   \item[Safe against power cuts.] If power is lost in the middle of a save,
@@ -265,15 +322,13 @@ This design has two benefits:
         in a different slot, is still valid.
 \end{description}
 
-\section{Display}
-\begin{itemize}
-  \item \textbf{Counting down:} time left in large digits, with a bar along
-        the bottom that shrinks as time runs out.
-  \item \textbf{Zero reached:} alternates each second between
-        \texttt{CARD FULL} and the overtime, \texttt{+H:MM:SS}.
-  \item \textbf{Button held:} \texttt{HOLD TO RESET} with a bar that fills
-        over \SI{3}{s}.
-\end{itemize}
+\section{Display code}
+All drawing is in \texttt{usb\_timer/screen.h}, written against the U8g2 C
+API. The sketch calls it with the Arduino's display object; the report's
+build (\texttt{latex/Makefile}) compiles the same file on a PC with a dummy
+SSD1306 bus and reads back the frame buffer, which is how the screen images
+in Chapter~\ref{ch:display} are produced. The flash uses the SSD1306's own
+invert command (\texttt{0xA7}/\texttt{0xA6}), so it costs no redraw.
 
 \section{Settings}
 The constants at the top of the sketch:
@@ -315,8 +370,10 @@ two sources at once.
         \texttt{3:00:00}.
   \item Drive as normal. The timer counts down whenever the dashcam is
         powered and pauses when it is not.
-  \item When the display shows \texttt{CARD FULL}, swap or offload the card,
-        then reset the timer.
+  \item When the screen flashes and the \textsc{full} badge appears, the card
+        has started overwriting its oldest footage. Swap or offload the card,
+        then reset the timer. If you keep driving, the badge count goes up by
+        one every \SI{3}{h}.
 \end{enumerate}
 
 %======================================================================
@@ -334,9 +391,8 @@ two sources at once.
         long the cable is powered. If the dashcam records at a different
         rate (resolution, parking mode, event files), the \SI{3}{h} figure
         should be adjusted to match.
-  \item \textbf{Maximum count.} Elapsed time is stored as 16 bits, so it
-        stops increasing at about \SI{18}{h}; overtime beyond that is not
-        shown.
+  \item \textbf{Maximum count.} The badge shows up to 99 rollovers
+        (about 12 days of driving); beyond that it stays at 99.
 \end{itemize}
 
 \end{document}

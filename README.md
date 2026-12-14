@@ -1,7 +1,8 @@
 # USB Dashcam Recording Timer
 
 Counts down from 3:00:00 while the dashcam is powered and resumes after power loss.
-At 0 the screen alternates between "CARD FULL" and the overtime (+H:MM:SS).
+At 0 it rolls over to 3:00:00 and a "FULL" count goes up by one. The whole screen flashes for
+30 s, then the count badge keeps blinking. The report (`latex/`) shows every screen.
 To reset after a card swap, hold the button for 3 s.
 
 ## Parts
@@ -48,6 +49,6 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -p /dev/ttyUSB0 us
 ## Accuracy and EEPROM life
 - Timing comes from the Pro Mini's clock. Boards with a ceramic resonator can drift ±0.5 %,
   which is up to about ±1 minute over 3 h. Boards with a crystal are much closer.
-- Saves go into a CRC-checked ring of 146 slots across the EEPROM. At one save every 30 s that is
-  about 2.5 writes per slot for each 3-hour card, so the EEPROM will last tens of thousands of cards.
+- Saves go into a CRC-checked ring of 113 slots across the EEPROM. At one save every 30 s that is
+  about 3.2 writes per slot for each 3-hour card, so the EEPROM will last tens of thousands of cards.
   A save that is cut off by power loss is ignored and the previous save is used.
