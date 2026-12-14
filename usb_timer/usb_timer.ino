@@ -27,10 +27,14 @@
  * Each next press counts only between CLEAR_MIN_MS and CLEAR_WINDOW_MS after
  * the previous one; an inverted area sweeps across the screen meanwhile.
  *
- * Telling a RESET press from a power-up: SRAM keeps its contents through a
- * reset but not through power loss. The live time is mirrored into a
- * .noinit RAM block with a magic number and a check word; if that block is
- * intact at start-up, the board was reset with power on (the button).
+ * Telling a RESET press from a power-up: the reset-cause register (MCUSR)
+ * says whether the chip started from power-on, a brown-out or the RESET pin.
+ * (The board has no bootloader, so the flags reach the sketch; if a
+ * bootloader is put back it clears them and only the RAM check below is
+ * left.) The live times are also mirrored into a .noinit RAM block, which
+ * survives a reset but not power loss, with a per-build magic number and a
+ * check word. Only a RESET-pin restart with that block intact counts as a
+ * press; a brown-out with it intact just resumes the exact times.
  */
 
 #include <Arduino.h>
@@ -38,6 +42,7 @@
 #include <Wire.h>
 #include <U8g2lib.h>
 #include "screen.h"
+#include "build_id.h"
 
 // ---------------- Configuration ----------------
 #ifdef TEST_LIMIT_S                             // test builds only, e.g.
@@ -144,7 +149,9 @@ static void tick() {
 
 
 // ---------------- RESET-button detection (survives reset, not power-off) ----
-const uint32_t RAM_MAGIC = 0x55D7C0DEUL;
+// Different for every build, so RAM left by the previous firmware is not
+// taken as valid after an upload (ISP programming resets with power on).
+const uint32_t RAM_MAGIC = BUILD_ID;
 struct RamState {
   uint32_t magic;
   uint32_t elapsed;
@@ -188,7 +195,23 @@ static void drawScreen(uint8_t stage, uint16_t windowMs) {
 uint8_t gStage = 0;      // prompt shown after a RESET press (0 = none)
 
 void setup() {
-  if (ramValid()) {
+  // Why did we start? Read and clear the reset flags.
+  uint8_t cause = MCUSR;
+  MCUSR = 0;
+  bool powerOn  = cause & _BV(PORF);
+  bool brownOut = (cause & _BV(BORF)) && !powerOn;
+  // No flags at all: a bootloader cleared them; fall back to the RAM check.
+  bool resetPin = (cause & _BV(EXTRF)) || cause == 0;
+  bool ramOk = !powerOn && ramValid();
+
+  if (ramOk && brownOut) {
+    // Supply dip (e.g. engine cranking) that left RAM intact: carry on with
+    // the exact times. Not a button press: no prompt, nothing cleared.
+    gElapsed = gRam.elapsed;
+    gTotal = gRam.total;
+    gMsAccum = gRam.msAccum;
+    loadState(false);                    // only to find the next EEPROM slot
+  } else if (ramOk && resetPin) {
     // RESET button (power stayed on): RAM has the exact times.
     gElapsed = gRam.elapsed;
     gTotal = gRam.total;
@@ -223,6 +246,10 @@ void setup() {
   lastSaved = gTotal;
   ramStore(0);
 
+  // If the display or its wiring glitches, an I2C transfer could otherwise
+  // hang forever and stop the timer; time out after 25 ms and reset the bus.
+  Wire.begin();
+  Wire.setWireTimeout(25000, true);
   oled.begin();
   oled.setBusClock(400000);
   oled.setContrast(255);
@@ -237,8 +264,7 @@ void loop() {
   if (gTotal - lastSaved >= SAVE_INTERVAL_S) saveState();
 
   // The next RESET press acts only between CLEAR_MIN_MS and CLEAR_WINDOW_MS
-  // after start-up, so two quick supply dips (engine cranking) cannot clear
-  // anything.
+  // after start-up (a fast double bounce does nothing).
   uint32_t now = millis();
   if (gStage && now >= CLEAR_WINDOW_MS) gStage = 0;
   ramStore(gStage && now >= CLEAR_MIN_MS ? gStage : 0);

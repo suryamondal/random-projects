@@ -325,6 +325,7 @@ So the count is saved and restored along with the time, with no extra
 EEPROM field.
 
 \section{Saving across power loss}
+\label{sec:save}
 Every \SI{30}{s} the elapsed time is written to EEPROM. When the vehicle is
 switched off, the time since the last save---anywhere from 0 to
 \SI{30}{s}---has not been saved and would otherwise go uncounted.
@@ -376,17 +377,35 @@ The Pro Mini's RESET button cannot be read like an input: pressing it
 restarts the microcontroller. The firmware instead works out at start-up
 \emph{why} it started.
 
-The ATmega328P's RAM keeps its contents through a reset as long as power
-stays on, but holds random data after power-up. While running, the firmware
-keeps a small block in a \texttt{.noinit} RAM section (not cleared at
-start-up) holding a magic number, the exact countdown and total times, an
-\emph{armed} value saying what the next press will do, and a check word.
+It uses two pieces of evidence:
+
+\begin{itemize}
+  \item \textbf{The reset-cause register} (\texttt{MCUSR}) records whether
+        the chip started from power-on, a brown-out (supply dip) or the
+        RESET pin. The board has no bootloader (it was programmed over ISP),
+        so these flags reach the firmware, which reads and clears them at
+        start-up. If a bootloader is ever put back, it clears the flags
+        first and only the RAM check below is left.
+  \item \textbf{A RAM block.} The ATmega328P's RAM keeps its contents
+        through a reset as long as power stays on, but holds random data
+        after power-up. While running, the firmware keeps a small block in a
+        \texttt{.noinit} RAM section (not cleared at start-up) holding a
+        magic number, the exact countdown and total times, an \emph{armed}
+        value saying what the next press will do, and a check word. The
+        magic number is a hash of the build's date and time, so after a new
+        firmware is uploaded the old firmware's block is not taken as valid.
+\end{itemize}
+
 At start-up:
 
 \begin{description}
-  \item[Block not valid --- power-up.] Resume from EEPROM and add
+  \item[Power-on, or block not valid.] Resume from EEPROM and add
         \SI{15}{s} to both times, as above.
-  \item[Block valid, not armed --- first RESET press.] Resume with the
+  \item[Brown-out with the block valid.] A supply dip (for example while
+        cranking the engine) that reset the chip without wiping RAM: carry
+        on with the exact times. It is not treated as a button press:
+        nothing is shown and nothing is cleared.
+  \item[RESET pin, block valid, not armed --- first press.] Resume with the
         exact times from RAM (nothing is lost, nothing is added) and show
         the total with \texttt{RESET: CLEAR TIMER}.
   \item[Armed to clear the timer --- second press.] Clear the countdown,
@@ -395,10 +414,20 @@ At start-up:
         save at once.
 \end{description}
 
-A prompt arms the block only from \SI{1}{s} to \SI{6}{s} after start-up.
-The \SI{1}{s} lower limit means two supply dips in quick succession (for
-example while cranking the engine) cannot clear anything, even if the
-first dip reset the board without wiping its RAM.
+A prompt arms the block only from \SI{1}{s} to \SI{6}{s} after start-up,
+so a very fast double press (or contact bounce) does nothing.
+
+\section{Robustness}
+\begin{itemize}
+  \item \textbf{I\textsuperscript{2}C time-out.} If the display or its
+        wiring glitches (for example from electrical noise in the car), an
+        I\textsuperscript{2}C transfer could otherwise wait forever and stop
+        the timer. The Wire library's time-out is enabled at
+        \SI{25}{ms}; a stuck transfer is abandoned and the bus reset, and
+        counting carries on.
+  \item \textbf{Torn EEPROM writes} are caught by the CRC
+        (Section~\ref{sec:save}).
+\end{itemize}
 
 \section{Display code}
 All drawing is in \texttt{usb\_timer/screen.h}, written against the U8g2 C
@@ -573,8 +602,9 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
   \item \textbf{Power-cycle error.} Each power cycle can be off by up to
         $\pm$\SI{15}{s}, since the true unsaved time is anywhere from 0 to
         \SI{30}{s} and \SI{15}{s} is added. Over many trips these errors
-        largely cancel. Brief power dips (for example while cranking the
-        engine) also count as power cycles and add \SI{15}{s} each.
+        largely cancel. A brief dip that resets the chip without wiping its
+        RAM (a brown-out) loses nothing and adds nothing; a dip long enough
+        to wipe RAM counts as a power cycle.
   \item \textbf{Powered time, not recorded time.} The timer measures how
         long the cable is powered. If the dashcam records at a different
         rate (resolution, parking mode, event files), the \SI{3}{h} figure
