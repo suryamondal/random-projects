@@ -1,0 +1,342 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[siunitx]{circuitikz}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{wred}{RGB}{210,30,30}
+\definecolor{wgreen}{RGB}{20,140,50}
+\definecolor{board}{RGB}{20,90,160}
+\definecolor{oled}{RGB}{25,25,60}
+
+\tikzset{
+  wire/.style={line width=1.6pt, rounded corners=2pt},
+  vbus/.style={wire, wred},
+  gnd/.style={wire, black},
+  dp/.style={wire, wgreen},
+  dm/.style={wire, black!45},
+  sig/.style={wire, orange!85!black},
+  scl/.style={wire, violet},
+  sda/.style={wire, cyan!70!black},
+  pin/.style={circle, fill=white, draw=black, inner sep=1.3pt},
+  splice/.style={circle, fill=black, inner sep=2.2pt},
+  box/.style={draw, line width=1pt, rounded corners=3pt},
+  pinlbl/.style={font=\scriptsize\ttfamily, text=white},
+}
+
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible, frame=single,
+        framesep=4pt, backgroundcolor=\color{gray!8}, breaklines=true}
+
+\title{\textbf{USB Dashcam Recording Timer}\\[6pt]
+       \large Design, Wiring and Operation}
+\author{SSS Defence}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+%======================================================================
+\chapter{Overview}
+
+A dashcam writing to a \SI{64}{GB} memory card fills it in about three
+hours of recording. The timer in this report sits in series with the
+dashcam's USB power cable and counts down from \texttt{3:00:00} for as long
+as the cable is powered. When the count reaches zero the display shows
+\texttt{CARD FULL}, so the card can be swapped or offloaded before old
+footage is overwritten.
+
+The count survives power loss: the elapsed time is stored in the
+microcontroller's EEPROM and restored when power returns, so the timer
+picks up where it left off every time the vehicle is started.
+
+\section*{Key features}
+\begin{itemize}[nosep]
+  \item Counts down \SI{3}{h} of powered time, displayed as \texttt{H:MM:SS}
+        with a bar showing time left.
+  \item Resumes after power loss; at most \SI{30}{s} is lost per power cycle.
+  \item After zero, alternates between \texttt{CARD FULL} and the overtime
+        (\texttt{+H:MM:SS}).
+  \item Hold the reset button for \SI{3}{s} to start a new card.
+  \item Powered from the dashcam's own USB cable; no battery.
+\end{itemize}
+
+%======================================================================
+\chapter{Hardware}
+
+\section{Bill of materials}
+
+\begin{table}[h]
+\centering
+\begin{tabularx}{\linewidth}{@{}lXr@{}}
+\toprule
+Part & Description & Qty \\
+\midrule
+Arduino Pro Mini & ATmega328P, \SI{5}{V} / \SI{16}{MHz} & 1 \\
+OLED display     & 0.91\," 128$\times$32, SSD1306 controller, I\textsuperscript{2}C & 1 \\
+USB cable        & USB-A male to USB-A female extension, cut in the middle & 1 \\
+Push button      & Momentary tactile switch (reset) & 1 \\
+Hook-up wire, heat-shrink, enclosure & --- & --- \\
+\bottomrule
+\end{tabularx}
+\caption{Bill of materials}
+\end{table}
+
+\section{Wiring}
+
+Figure~\ref{fig:wiring} shows the complete wiring. The USB cable is cut and
+all four conductors are rejoined, so the dashcam is powered and connected
+exactly as before. The red (+\SI{5}{V}) and black (GND) conductors are also
+tapped to power the Pro Mini.
+
+\begin{figure}[h]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{circuitikz}
+
+  % ---------------- USB male (from car charger) ----------------
+  \draw[box, fill=gray!15] (0,0) rectangle (2,4.2);
+  \node[align=center, font=\small\bfseries] at (1,4.65) {USB male};
+  \node[align=center, font=\scriptsize] at (1,-0.45) {from car charger};
+  \foreach \y/\n in {3.6/VBUS +5V, 2.6/D$-$, 1.6/D$+$, 0.6/GND}
+    \node[font=\scriptsize, anchor=east] at (1.9,\y) {\n};
+
+  % ---------------- USB female (to dashcam) ----------------
+  \draw[box, fill=gray!15] (16,0) rectangle (18,4.2);
+  \node[align=center, font=\small\bfseries] at (17,4.65) {USB female};
+  \node[align=center, font=\scriptsize] at (17,-0.45) {to dashcam};
+  \foreach \y/\n in {3.6/VBUS +5V, 2.6/D$-$, 1.6/D$+$, 0.6/GND}
+    \node[font=\scriptsize, anchor=west] at (16.1,\y) {\n};
+
+  % ---------------- Cable pass-through ----------------
+  \draw[vbus] (2,3.6) -- (16,3.6);
+  \draw[dm]   (2,2.6) -- (16,2.6);
+  \draw[dp]   (2,1.6) -- (16,1.6);
+  \draw[gnd]  (2,0.6) -- (16,0.6);
+  \node[font=\scriptsize, fill=white, inner sep=1pt] at (10,2.6) {white (D$-$): rejoin straight through};
+  \node[font=\scriptsize, fill=white, inner sep=1pt] at (10,1.6) {green (D$+$): rejoin straight through};
+  \node[font=\scriptsize, text=wred, fill=white, inner sep=1pt] at (10,3.6) {red +5\,V};
+  \node[font=\scriptsize, fill=white, inner sep=1pt] at (10,0.6) {black GND};
+
+  % cut marks
+  \foreach \y in {3.6,2.6,1.6,0.6} \draw[thick, gray] (3.0,\y-0.18) -- (3.2,\y+0.18);
+  \node[font=\scriptsize, gray, align=center] at (3.1,-0.45) {cable cut\\here};
+
+  % ---------------- Pro Mini ----------------
+  \draw[box, fill=board] (5.5,5.6) rectangle (9.5,10.6);
+  \node[font=\bfseries, text=white, align=center] at (7.5,8.1) {Arduino\\Pro Mini\\5\,V / 16\,MHz};
+  % left pins
+  \node[pinlbl, anchor=west] at (5.6,9.6) {VCC};
+  \node[pinlbl, anchor=west] at (5.6,6.6) {GND};
+  \node[pinlbl, anchor=west] at (5.6,10.2) {RAW};
+  % right pins
+  \node[pinlbl, anchor=east] at (9.4,10.0) {VCC};
+  \node[pinlbl, anchor=east] at (9.4,9.4)  {GND};
+  \node[pinlbl, anchor=east] at (9.4,8.8)  {A5};
+  \node[pinlbl, anchor=east] at (9.4,8.2)  {A4};
+  \node[pinlbl, anchor=east] at (9.4,6.4)  {D3};
+
+  % ---------------- Power taps ----------------
+  \draw[vbus] (4.2,3.6) node[splice]{} -- (4.2,9.6) -- (5.5,9.6);
+  \draw[gnd]  (4.8,0.6) node[splice]{} -- (4.8,6.6) -- (5.5,6.6);
+  % crossing hop: GND passes over red/white/green
+  \node[pin] at (5.5,9.6) {};
+  \node[pin] at (5.5,6.6) {};
+  \node[pin, fill=gray!40] at (5.5,10.2) {};
+  \draw[gray, -latex] (4.4,10.6) node[left, font=\scriptsize, text=black, align=right]{RAW: leave\\unconnected} -- (5.4,10.25);
+
+  % ---------------- OLED ----------------
+  \draw[box, fill=oled] (12,7.6) rectangle (16.2,10.4);
+  \draw[fill=black, draw=cyan!60] (12.9,8.1) rectangle (15.9,9.9);
+  \node[font=\ttfamily\bfseries, text=cyan!70] at (14.4,9.0) {2:59:59};
+  \node[pinlbl, anchor=west] at (12.05,10.0) {VCC};
+  \node[pinlbl, anchor=west] at (12.05,9.4)  {GND};
+  \node[pinlbl, anchor=west] at (12.05,8.8)  {SCL};
+  \node[pinlbl, anchor=west] at (12.05,8.2)  {SDA};
+  \node[font=\small\bfseries] at (14.1,10.85) {0.91\," OLED 128$\times$32 (I\textsuperscript{2}C)};
+
+  \draw[vbus] (9.5,10.0) -- (12,10.0);
+  \draw[gnd]  (9.5,9.4)  -- (12,9.4);
+  \draw[scl]  (9.5,8.8)  -- (12,8.8);
+  \draw[sda]  (9.5,8.2)  -- (12,8.2);
+  \foreach \y in {10.0,9.4,8.8,8.2} { \node[pin] at (9.5,\y) {}; \node[pin] at (12,\y) {}; }
+
+  % ---------------- Reset button ----------------
+  \draw[sig] (9.5,6.4) -- (11,6.4);
+  \draw[line width=1.2pt] (11,6.4) to[push button, l=\scriptsize Reset] (13,6.4);
+  \draw[gnd] (13,6.4) -- (14.2,6.4) -- (14.2,6.0) node[ground]{};
+  \node[font=\scriptsize, right] at (14.25,5.75) {GND};
+  \node[pin] at (9.5,6.4) {};
+  \node[font=\scriptsize, align=center] at (12,5.55)
+    {hold 3\,s to reset timer\\(internal pull-up, no resistor)};
+\end{circuitikz}
+}
+\caption{Wiring diagram}
+\label{fig:wiring}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+From & To & Wire colour \\
+\midrule
+USB red (+\SI{5}{V}) & Pro Mini \textbf{VCC} (not RAW) & red \\
+USB black (GND)      & Pro Mini GND                   & black \\
+Pro Mini VCC         & OLED VCC                       & red \\
+Pro Mini GND         & OLED GND                       & black \\
+Pro Mini A5          & OLED SCL                       & violet \\
+Pro Mini A4          & OLED SDA                       & cyan \\
+Pro Mini D3          & push button, other leg to GND  & orange \\
+USB white / green    & rejoined straight through      & --- \\
+\bottomrule
+\end{tabular}
+\caption{Connection list}
+\end{table}
+
+\section{Wiring notes}
+\begin{itemize}
+  \item \textbf{Feed VCC, not RAW.} RAW goes through the Pro Mini's on-board
+        regulator, which needs more than \SI{5}{V} at its input. USB
+        \SI{5}{V} goes directly to VCC.
+  \item \textbf{Splice, do not break,} the red and black wires: the dashcam
+        must stay powered through the cable.
+  \item \textbf{Rejoin the data wires.} Some dashcams do not power up
+        properly when the USB data lines are left open.
+  \item A4 and A5 are on the inner edge of the Pro Mini; on some clones they
+        sit near a corner.
+  \item OLED pin order differs between modules (GND--VCC--SCL--SDA is
+        common). Wire by the labels printed on the module.
+  \item The button needs no resistor; the firmware enables the internal
+        pull-up on D3.
+\end{itemize}
+
+%======================================================================
+\chapter{Firmware}
+
+The firmware is \texttt{usb\_timer/usb\_timer.ino}. It uses the
+\textbf{U8g2} display library.
+
+\section{Timekeeping}
+The timer counts whole seconds using \texttt{millis()}, carrying the
+sub-second remainder from one loop pass to the next so that no time is
+dropped. The elapsed time is held as a 16-bit number of seconds; the time
+left is \texttt{LIMIT\_SECONDS} minus the elapsed time.
+
+\section{Saving across power loss}
+Every \SI{30}{s} the elapsed time is written to EEPROM. When the vehicle is
+switched off, the timer loses at most the time since the last save, so it
+shows slightly \emph{more} time left than is true.
+
+Each save is a 7-byte record:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Field & Size & Meaning \\
+\midrule
+\texttt{seq}     & 4 bytes & Save counter; the highest valid value is the newest \\
+\texttt{elapsed} & 2 bytes & Seconds counted since the last reset \\
+\texttt{crc}     & 1 byte  & CRC-8 of the other six bytes \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Records are written in turn to 146 slots that fill the 1\,KB EEPROM, a
+ring buffer. At power-up the firmware reads every slot, discards slots that
+are blank or fail the CRC check, and resumes from the one with the highest
+\texttt{seq}.
+
+This design has two benefits:
+\begin{description}
+  \item[Wear levelling.] One save every \SI{30}{s} is 360 saves per 3-hour
+        card, or about 2.5 writes per slot. The EEPROM is rated for
+        100\,000 writes per cell, so it will last for tens of thousands of
+        cards.
+  \item[Safe against power cuts.] If power is lost in the middle of a save,
+        that slot fails its CRC check and is ignored. The previous record,
+        in a different slot, is still valid.
+\end{description}
+
+\section{Display}
+\begin{itemize}
+  \item \textbf{Counting down:} time left in large digits, with a bar along
+        the bottom that shrinks as time runs out.
+  \item \textbf{Zero reached:} alternates each second between
+        \texttt{CARD FULL} and the overtime, \texttt{+H:MM:SS}.
+  \item \textbf{Button held:} \texttt{HOLD TO RESET} with a bar that fills
+        over \SI{3}{s}.
+\end{itemize}
+
+\section{Settings}
+The constants at the top of the sketch:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Constant & Default & Meaning \\
+\midrule
+\texttt{LIMIT\_SECONDS}   & 10800 (\SI{3}{h}) & Countdown length \\
+\texttt{SAVE\_INTERVAL\_S} & 30               & Seconds between EEPROM saves \\
+\texttt{RESET\_HOLD\_MS}   & 3000             & Button hold time to reset \\
+\texttt{PIN\_RESET\_BTN}   & 3                & Reset button pin \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Building and uploading}
+Install the \textbf{U8g2} library from the Library Manager, select
+\emph{Arduino Pro or Pro Mini} with \emph{ATmega328P (5V, 16\,MHz)}, and
+upload through a USB-serial (FTDI or CH340) adapter. From the command line:
+
+\begin{lstlisting}
+arduino-cli lib install U8g2
+arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 usb_timer
+arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
+                    -p /dev/ttyUSB0 usb_timer
+\end{lstlisting}
+
+Unplug the dashcam USB while programming, so the board is not powered from
+two sources at once.
+
+%======================================================================
+\chapter{Operation}
+
+\begin{enumerate}
+  \item Insert a freshly formatted card in the dashcam.
+  \item Hold the reset button for \SI{3}{s}; the display shows
+        \texttt{3:00:00}.
+  \item Drive as normal. The timer counts down whenever the dashcam is
+        powered and pauses when it is not.
+  \item When the display shows \texttt{CARD FULL}, swap or offload the card,
+        then reset the timer.
+\end{enumerate}
+
+%======================================================================
+\chapter{Accuracy and limitations}
+
+\begin{itemize}
+  \item \textbf{Clock accuracy.} Timing comes from the Pro Mini's clock.
+        Boards with a ceramic resonator can drift by up to $\pm$0.5\,\%,
+        about $\pm$\SI{1}{min} over \SI{3}{h}. Boards with a crystal are
+        much closer.
+  \item \textbf{Lost time per power cycle.} Up to \SI{30}{s} per power
+        cycle. With many short trips this adds up, so allow some margin or
+        lower \texttt{LIMIT\_SECONDS} (for example to \SI{2}{h}\,\SI{50}{min}).
+  \item \textbf{Powered time, not recorded time.} The timer measures how
+        long the cable is powered. If the dashcam records at a different
+        rate (resolution, parking mode, event files), the \SI{3}{h} figure
+        should be adjusted to match.
+  \item \textbf{Maximum count.} Elapsed time is stored as 16 bits, so it
+        stops increasing at about \SI{18}{h}; overtime beyond that is not
+        shown.
+\end{itemize}
+
+\end{document}

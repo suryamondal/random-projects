@@ -1,4 +1,4 @@
-DOC := wiring
+DOC := report
 
 .PHONY: all clean distclean view
 
