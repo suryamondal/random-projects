@@ -69,7 +69,15 @@ static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t limit,
   u8g2_SetFont(u, u8g2_font_logisoso18_tn);
   scr_center(u, buf, 36, 128, 21);
   int w = remaining * 88 / limit;
+  bool inv = count & 1;
+  if (inv) {
+    // Inverted: put the bar in a strip that shows dark, so at least 2 dark
+    // rows (24-25) separate its frame from the lit countdown area above.
+    u8g2_DrawBox(u, 36, 24, 92, 8);
+    u8g2_SetDrawColor(u, 0);
+  }
   u8g2_DrawFrame(u, 37, 26, 91, 6);
   u8g2_DrawBox(u, 39, 28, w, 2);
-  return count & 1;
+  u8g2_SetDrawColor(u, 1);
+  return inv;
 }
