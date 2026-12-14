@@ -81,6 +81,15 @@ If it fails
   serial-passthrough sketch on the R4 with R4 D1 (TX) → Pro Mini RXI, R4 D0 (RX) → Pro Mini TXO,
   5V → VCC, GND → GND, pressing the Pro Mini's RESET by hand as the upload starts (57600 baud).
 
+### Quick test build
+To see rollovers without waiting 3 h, build with a short limit (here 60 s), then upload the
+normal build again afterwards:
+```
+arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
+  --build-property "compiler.cpp.extra_flags=-DTEST_LIMIT_S=60" usb_timer
+arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -P arduinoasisp -p /dev/ttyACM0 usb_timer
+```
+
 ## Settings (top of `usb_timer.ino`)
 | Constant | Default | Meaning |
 |---|---|---|

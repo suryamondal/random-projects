@@ -479,6 +479,17 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
                     -P arduinoasisp -p /dev/ttyACM0 usb_timer
 \end{lstlisting}
 
+\subsection*{Quick test build}
+To see rollovers without waiting three hours, build with a short limit
+(here \SI{60}{s}) and upload it; upload the normal build again afterwards.
+
+\begin{lstlisting}
+arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
+  --build-property "compiler.cpp.extra_flags=-DTEST_LIMIT_S=60" usb_timer
+arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
+                    -P arduinoasisp -p /dev/ttyACM0 usb_timer
+\end{lstlisting}
+
 \subsection*{Effects of programming over ISP}
 \begin{itemize}
   \item The Pro Mini's bootloader is overwritten. That is fine: the R4 is
