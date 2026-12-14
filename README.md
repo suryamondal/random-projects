@@ -15,7 +15,7 @@ while the screen says PRESS RESET AGAIN. One press on its own changes nothing.
 
 ```
 USB cable (cut)                          Pro Mini
- RED   (+5V) ──┬── RED   (to dashcam) ── VCC   (NOT RAW)
+ RED   (+5V) ──┬── RED   (to dashcam) ── RAW
  BLACK (GND) ──┬── BLACK (to dashcam) ── GND
  GREEN / WHITE (data) ── rejoin straight through (not used)
 
@@ -23,7 +23,11 @@ OLED:   VCC → VCC,  GND → GND,  SDA → A4,  SCL → A5
 ```
 
 Notes
-- Feed **VCC**, not RAW. RAW goes through the on-board regulator, which needs more than 5 V.
+- Feed **RAW**. It goes through the on-board 5 V regulator, which drops only about 0.05–0.1 V at
+  this circuit's 25–40 mA, so VCC is about 4.8–4.95 V. That is ample for the OLED (3.3–5 V) and the
+  ATmega at 16 MHz (needs ≈3.8 V).
+- Some clones use an AMS1117-5.0 (≈1 V drop, VCC ≈ 4.0 V): works, but with little margin. Measure
+  VCC with the board powered through RAW; 4.7 V or more is fine.
 - A4/A5 are the two pins on the inner edge of the Pro Mini (on some clones they sit near the corner).
 - The time is saved every 30 s, so 0–30 s can go uncounted per power cycle. To make up for it,
   15 s (the average loss) is taken off the time left at every power-up (`POWER_UP_ADD_S`).
@@ -31,7 +35,8 @@ Notes
 ## Build / upload
 - Library: **U8g2** (Library Manager)
 - Board: *Arduino Pro or Pro Mini*, Processor: *ATmega328P (5V, 16 MHz)*
-- Upload with a USB-serial (FTDI/CH340) adapter. Unplug the dashcam USB while programming.
+- Upload with a USB-serial (FTDI/CH340) adapter. The adapter feeds VCC and USB feeds RAW, so they are
+  not tied together, but unplugging the dashcam USB while programming is still the simplest habit.
 
 ```
 arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 usb_timer

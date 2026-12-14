@@ -146,13 +146,14 @@ tapped to power the Pro Mini.
   \node[pinlbl, anchor=east] at (9.4,8.2)  {A4};
 
   % ---------------- Power taps ----------------
-  \draw[vbus] (4.2,3.6) node[splice]{} -- (4.2,9.6) -- (5.5,9.6);
+  \draw[vbus] (4.2,3.6) node[splice]{} -- (4.2,10.2) -- (5.5,10.2);
   \draw[gnd]  (4.8,0.6) node[splice]{} -- (4.8,6.6) -- (5.5,6.6);
   % crossing hop: GND passes over red/white/green
-  \node[pin] at (5.5,9.6) {};
+  \node[pin] at (5.5,10.2) {};
   \node[pin] at (5.5,6.6) {};
-  \node[pin, fill=gray!40] at (5.5,10.2) {};
-  \draw[gray, -latex] (4.4,10.6) node[left, font=\scriptsize, text=black, align=right]{RAW: leave\\unconnected} -- (5.4,10.25);
+  \node[pin, fill=gray!40] at (5.5,9.6) {};
+  \draw[gray, -latex] (3.9,10.75) node[left, font=\scriptsize, text=black, align=right]{RAW: +5\,V in, through\\the on-board regulator} -- (5.4,10.3);
+  \draw[gray, -latex] (3.9,8.9) node[left, font=\scriptsize, text=black, align=right]{VCC: regulated\\output, $\approx$4.8\,V} -- (5.4,9.55);
 
   % ---------------- OLED ----------------
   \draw[box, fill=oled] (12,7.6) rectangle (16.2,10.4);
@@ -190,7 +191,7 @@ tapped to power the Pro Mini.
 \toprule
 From & To & Wire colour \\
 \midrule
-USB red (+\SI{5}{V}) & Pro Mini \textbf{VCC} (not RAW) & red \\
+USB red (+\SI{5}{V}) & Pro Mini \textbf{RAW}           & red \\
 USB black (GND)      & Pro Mini GND                   & black \\
 Pro Mini VCC         & OLED VCC                       & red \\
 Pro Mini GND         & OLED GND                       & black \\
@@ -204,9 +205,24 @@ USB white / green    & rejoined straight through      & --- \\
 
 \section{Wiring notes}
 \begin{itemize}
-  \item \textbf{Feed VCC, not RAW.} RAW goes through the Pro Mini's on-board
-        regulator, which needs more than \SI{5}{V} at its input. USB
-        \SI{5}{V} goes directly to VCC.
+  \item \textbf{Feed RAW.} USB \SI{5}{V} goes to RAW, through the Pro
+        Mini's on-board \SI{5}{V} regulator. With only \SI{5}{V} at its
+        input the regulator cannot regulate; it passes the input through less
+        its dropout. The circuit draws about 25--40\,mA (ATmega
+        $\approx$12\,mA, power LED a few mA, OLED 10--25\,mA, more when the
+        display is inverted), so a MIC5205-type regulator drops only about
+        0.05--0.1\,V and VCC sits at about 4.8--4.95\,V.
+  \item This is ample: the OLED module has its own \SI{3.3}{V} regulator
+        and accepts 3.3--\SI{5}{V}, the ATmega328P needs about
+        \SI{3.8}{V} for \SI{16}{MHz}, and brown-out reset is at
+        \SI{2.7}{V}.
+  \item \textbf{Check your board.} Some clones use an AMS1117-5.0 instead,
+        which drops about \SI{1}{V}, leaving VCC near \SI{4.0}{V}: it still
+        works but with little margin. Power the board through RAW and measure
+        VCC; \SI{4.7}{V} or more is fine.
+  \item RAW also keeps the USB supply and the programming adapter's
+        \SI{5}{V} (which connects to VCC) from being tied directly
+        together.
   \item \textbf{Splice, do not break,} the red and black wires: the dashcam
         must stay powered through the cable.
   \item \textbf{Rejoin the data wires.} Some dashcams do not power up
@@ -393,8 +409,9 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
                     -p /dev/ttyUSB0 usb_timer
 \end{lstlisting}
 
-Unplug the dashcam USB while programming, so the board is not powered from
-two sources at once.
+Because USB \SI{5}{V} feeds RAW and the programming adapter feeds VCC, the
+two supplies are not tied directly together. Unplugging the dashcam USB
+while programming is still the simplest habit.
 
 %======================================================================
 \chapter{Operation}
