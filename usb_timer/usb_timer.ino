@@ -55,9 +55,11 @@ const uint16_t POWER_UP_ADD_S  = 15;            // added at each power-up to mak
                                                 // up for the unsaved 0-30 s
 const uint16_t CLEAR_MIN_MS    = 1000;          // next RESET press accepted from...
 const uint16_t CLEAR_WINDOW_MS = 6000;          // ...to this long after the last
+const bool     DISPLAY_UPSIDE_DOWN = true;      // rotate the display 180 degrees
 // ------------------------------------------------
 
-U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C oled(DISPLAY_UPSIDE_DOWN ? U8G2_R2 : U8G2_R0,
+                                            U8X8_PIN_NONE);
 
 // ---------------- EEPROM ring buffer ----------------
 struct Record {

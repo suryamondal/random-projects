@@ -244,7 +244,9 @@ USB white / green    & rejoined straight through      & --- \\
 \label{ch:display}
 
 The screens below are rendered from the firmware's own drawing code, pixel
-for pixel, at the display's 128$\times$32 resolution.
+for pixel, at the display's 128$\times$32 resolution. They are shown the
+right way up as read; the firmware rotates the image \ang{180} on the
+display itself (\texttt{DISPLAY\_UPSIDE\_DOWN}) to suit how it is mounted.
 
 \newcommand{\oled}[2]{%
   \par\noindent\begin{minipage}{\linewidth}\centering
@@ -451,6 +453,7 @@ Constant & Default & Meaning \\
 \texttt{POWER\_UP\_ADD\_S}  & 15               & Seconds added at each power-up \\
 \texttt{CLEAR\_MIN\_MS}    & 1000             & Next RESET press accepted from\ldots \\
 \texttt{CLEAR\_WINDOW\_MS} & 6000             & \ldots until this long after start-up \\
+\texttt{DISPLAY\_UPSIDE\_DOWN} & true          & Rotate the display \ang{180} \\
 \bottomrule
 \end{tabular}
 \end{center}

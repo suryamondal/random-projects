@@ -101,6 +101,7 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -P arduinoasisp -p
 | `POWER_UP_ADD_S` | 15 | Seconds added to the elapsed time at each power-up |
 | `CLEAR_MIN_MS` | 1000 | Next RESET press accepted from (ms after start-up)… |
 | `CLEAR_WINDOW_MS` | 6000 | …until this long after start-up |
+| `DISPLAY_UPSIDE_DOWN` | true | Rotate the display 180° (to suit how it is mounted) |
 
 ## Accuracy and EEPROM life
 - Timing comes from the Pro Mini's clock. Boards with a ceramic resonator can drift ±0.5 %,
