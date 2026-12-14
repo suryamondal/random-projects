@@ -45,10 +45,8 @@ int main(void) {
 
   struct { const char *name; uint32_t elapsed; int hold; uint16_t holdMs; } s[] = {
     {"normal",       2 * 3600 + 15 * 60 + 7,  0, 0},  /* 0:44:53 left      */
-    {"flash-on",     L + 5,                   0, 0},  /* just rolled over  */
-    {"flash-off",    L + 6,                   0, 0},
-    {"count-a",      L + 3600 + 1,            0, 0},  /* badge filled      */
-    {"count-b",      L + 3600 + 2,            0, 0},  /* badge outline     */
+    {"count-1",      L + 5,                   0, 0},  /* first rollover: inverted */
+    {"count-2",      2 * L + 3600,            0, 0},  /* second: normal again     */
     {"count-12",     12 * L + 600,            0, 0},
     {"hold",         5000,                    1, 1800},
   };

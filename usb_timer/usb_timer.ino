@@ -3,8 +3,8 @@
  * ---------------------------
  * Counts down from 3:00:00 while USB power is present. The time survives
  * power loss: elapsed seconds are kept in EEPROM and resumed at power-up.
- * At zero it rolls over to 3:00:00 and a "FULL" count goes up by one; the
- * screen flashes for 30 s, then the count badge keeps blinking.
+ * At zero it rolls over to 3:00:00, a "FULL" count goes up by one and the
+ * whole display inverts (it flips between normal and inverted at each rollover).
  *
  * Hardware: Arduino Pro Mini 5V/16MHz (ATmega328P), 0.91" 128x32 SSD1306 I2C OLED.
  * Library:  U8g2 (Library Manager: "U8g2" by oliver)

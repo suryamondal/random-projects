@@ -1,8 +1,8 @@
 # USB Dashcam Recording Timer
 
 Counts down from 3:00:00 while the dashcam is powered and resumes after power loss.
-At 0 it rolls over to 3:00:00 and a "FULL" count goes up by one. The whole screen flashes for
-30 s, then the count badge keeps blinking. The report (`latex/`) shows every screen.
+At 0 it rolls over to 3:00:00, a "FULL" count goes up by one and the whole display inverts
+(it flips between normal and inverted at each rollover). The report (`latex/`) shows every screen.
 To reset after a card swap, hold the button for 3 s.
 
 ## Parts

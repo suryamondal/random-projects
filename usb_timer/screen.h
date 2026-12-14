@@ -7,8 +7,6 @@
 #include <stdbool.h>
 #include "clib/u8g2.h"
 
-#define SCREEN_FLASH_S 30   // full-screen flash for this long after a rollover
-
 static void scr_fmtHMS(char *buf, uint32_t s) {
   sprintf(buf, "%u:%02u:%02u", (unsigned)(s / 3600), (unsigned)((s / 60) % 60),
           (unsigned)(s % 60));
@@ -20,7 +18,8 @@ static void scr_center(u8g2_t *u, const char *txt, int x0, int x1, int baseline)
 }
 
 // elapsed: seconds since reset; every `limit` seconds is one rollover.
-// Returns true when the whole display should be shown inverted (flash).
+// Returns true when the whole display should be shown inverted: the display
+// inverts at every rollover (odd counts inverted, even counts normal).
 static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t limit,
                      bool resetPending, uint16_t holdMs, uint16_t holdTotalMs) {
   char buf[16];
@@ -39,7 +38,6 @@ static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t limit,
   uint32_t count = elapsed / limit;          // number of rollovers
   uint32_t inCycle = elapsed % limit;
   uint32_t remaining = limit - inCycle;
-  bool odd = elapsed & 1;
   scr_fmtHMS(buf, remaining);
 
   if (count == 0) {
@@ -52,22 +50,12 @@ static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t limit,
     return false;
   }
 
-  // Rolled over: the whole screen flashes for SCREEN_FLASH_S seconds
-  bool flash = inCycle < SCREEN_FLASH_S;
-
-  // Count badge on the left, blinking (filled <-> outline) every second
+  // Rolled over: count badge on the left
   char cnt[6];
   if (count > 99) sprintf(cnt, "99");
   else            sprintf(cnt, "%u", (unsigned)count);
-  bool badgeFilled = flash ? true : odd;
-  if (badgeFilled) {
-    if (flash) u8g2_DrawBox(u, 0, 0, 34, 32);   // square: clean when inverted
-    else       u8g2_DrawRBox(u, 0, 0, 34, 32, 3);
-    u8g2_SetDrawColor(u, 0);
-  } else {
-    u8g2_DrawRFrame(u, 0, 0, 34, 32, 3);
-    u8g2_DrawRFrame(u, 1, 1, 32, 30, 3);
-  }
+  u8g2_DrawBox(u, 0, 0, 34, 32);        // square corners: clean when inverted
+  u8g2_SetDrawColor(u, 0);
   u8g2_SetFont(u, u8g2_font_helvB08_tr);
   scr_center(u, "FULL", 0, 34, 9);
   u8g2_SetFont(u, count > 9 ? u8g2_font_helvB14_tn : u8g2_font_logisoso18_tn);
@@ -80,5 +68,5 @@ static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t limit,
   int w = remaining * 88 / limit;
   u8g2_DrawFrame(u, 37, 26, 91, 6);
   u8g2_DrawBox(u, 39, 28, w, 2);
-  return flash && odd;
+  return count & 1;
 }

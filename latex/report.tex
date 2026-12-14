@@ -51,8 +51,8 @@ hours of recording. The timer in this report sits in series with the
 dashcam's USB power cable and counts down from \texttt{3:00:00} for as long
 as the cable is powered. When the count reaches zero the card is full and
 the dashcam starts overwriting its oldest footage. The timer then rolls
-over to \texttt{3:00:00}, adds one to a \textsc{full} count, and flashes so
-that the rollover cannot be missed. The count shows how many times the card
+over to \texttt{3:00:00}, adds one to a \textsc{full} count, and inverts the
+whole display so that the rollover cannot be missed. The count shows how many times the card
 has been filled since it was last swapped.
 
 The count survives power loss: the elapsed time is stored in the
@@ -64,8 +64,8 @@ picks up where it left off every time the vehicle is started.
   \item Counts down \SI{3}{h} of powered time, displayed as \texttt{H:MM:SS}
         with a bar showing time left.
   \item Resumes after power loss; at most \SI{30}{s} is lost per power cycle.
-  \item At zero, rolls over to \texttt{3:00:00} and increments a blinking
-        \textsc{full} count; the whole screen flashes for \SI{30}{s}.
+  \item At zero, rolls over to \texttt{3:00:00}, increments a \textsc{full}
+        count and inverts the whole display.
   \item Hold the reset button for \SI{3}{s} to start a new card.
   \item Powered from the dashcam's own USB cable; no battery.
 \end{itemize}
@@ -243,23 +243,16 @@ the card fills.
 When the time reaches zero the card is full and the dashcam starts
 overwriting its oldest footage. The timer starts again from
 \texttt{3:00:00} and the \textsc{full} badge appears on the left with the
-number of rollovers. To make sure the rollover is noticed:
+number of rollovers.
 
-\begin{itemize}
-  \item for the first \SI{30}{s} the \textbf{whole screen flashes},
-        alternating every second between the two frames below;
-  \item after that the \textbf{badge keeps blinking} every second, between
-        filled and outlined, for as long as the count is above zero.
-\end{itemize}
+To make each rollover noticeable, the \textbf{whole display inverts} every
+time the count goes up: odd counts are shown inverted (dark text on a lit
+screen), even counts normal. Nothing blinks; the screen simply looks
+different from how it looked a moment before.
 
-\oled{flash-on}{Rollover flash, inverted frame}
-\oled{flash-off}{Rollover flash, normal frame}
-
-\section{After the flash}
-
-\oled{count-a}{Card filled once: badge filled\ldots}
-\oled{count-b}{\ldots and outlined, alternating every second}
-\oled{count-12}{Two-digit counts use a narrower font (shown: 12 rollovers)}
+\oled{count-1}{First rollover (count 1): display inverted}
+\oled{count-2}{Second rollover (count 2): display back to normal}
+\oled{count-12}{Two-digit counts use a narrower font (shown: 12 rollovers, normal)}
 
 \section{Reset}
 Holding the button shows a bar that fills over \SI{3}{s}. Releasing early
@@ -327,8 +320,9 @@ All drawing is in \texttt{usb\_timer/screen.h}, written against the U8g2 C
 API. The sketch calls it with the Arduino's display object; the report's
 build (\texttt{latex/Makefile}) compiles the same file on a PC with a dummy
 SSD1306 bus and reads back the frame buffer, which is how the screen images
-in Chapter~\ref{ch:display} are produced. The flash uses the SSD1306's own
-invert command (\texttt{0xA7}/\texttt{0xA6}), so it costs no redraw.
+in Chapter~\ref{ch:display} are produced. The rollover inversion uses the SSD1306's own
+invert command (\texttt{0xA7}/\texttt{0xA6}); the report's images apply
+the same inversion.
 
 \section{Settings}
 The constants at the top of the sketch:
@@ -370,10 +364,10 @@ two sources at once.
         \texttt{3:00:00}.
   \item Drive as normal. The timer counts down whenever the dashcam is
         powered and pauses when it is not.
-  \item When the screen flashes and the \textsc{full} badge appears, the card
+  \item When the display inverts and the \textsc{full} badge appears, the card
         has started overwriting its oldest footage. Swap or offload the card,
         then reset the timer. If you keep driving, the badge count goes up by
-        one every \SI{3}{h}.
+        one every \SI{3}{h} and the display inverts again.
 \end{enumerate}
 
 %======================================================================
