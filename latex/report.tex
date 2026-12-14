@@ -63,7 +63,7 @@ picks up where it left off every time the vehicle is started.
 \section*{Key features}
 \begin{itemize}[nosep]
   \item Counts down \SI{3}{h} of powered time, displayed as \texttt{H:MM:SS}
-        with a bar showing time left.
+        with the screen inverting from left to right as the card fills.
   \item Resumes after power loss, taking \SI{15}{s} off the time left at each
         power-up to make up for time not yet saved.
   \item At zero, rolls over to \texttt{3:00:00}, increments a \textsc{full}
@@ -253,10 +253,13 @@ for pixel, at the display's 128$\times$32 resolution.
   \end{minipage}\par\vspace{10pt}}
 
 \section{Counting down}
-Time left on the current card, with a bar along the bottom that shrinks as
-the card fills.
+Time left on the current card, in large digits. Instead of a progress bar,
+an inverted area sweeps across the screen from left to right as the card
+fills: at \texttt{1:30:00} it covers the left half, and just before the
+rollover it covers the whole screen. The RESET prompts use the same sweep
+(Section~\ref{sec:total}).
 
-\oled{normal}{Normal: 0:44:53 left on the card}
+\oled{normal}{Normal: 0:44:53 left, the card about three quarters full}
 
 \section{Rollover}
 When the time reaches zero the card is full and the dashcam starts
@@ -269,11 +272,15 @@ time the count goes up: odd counts are shown inverted (dark text on a lit
 screen), even counts normal. Nothing blinks; the screen simply looks
 different from how it looked a moment before.
 
+The sweep then covers only the time area to the right of the badge, so the
+badge always looks the same.
+
 \oled{count-1}{First rollover (count 1): display inverted}
 \oled{count-2}{Second rollover (count 2): display back to normal}
 \oled{count-12}{Two-digit counts use a narrower font (shown: 12 rollovers, normal)}
 
 \section{Total time and clearing}
+\label{sec:total}
 Each press of the Pro Mini's RESET button restarts the board, which carries
 on with the exact times and moves one step through this sequence:
 

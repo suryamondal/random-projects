@@ -66,41 +66,37 @@ static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t total, uint32_t limit
   uint32_t remaining = limit - inCycle;
   scr_fmtHMS(buf, remaining);
 
+  // Card fill: an inverted area sweeps from left to right as the current
+  // cycle runs, the same way the RESET prompt shows its time window.
+  int x0, x1;
+
   if (count == 0) {
-    // Normal: big time, full-width bar of time left
-    u8g2_SetFont(u, u8g2_font_logisoso22_tn);
-    scr_center(u, buf, 0, 128, 23);
-    int w = remaining * 124 / limit;
-    u8g2_DrawFrame(u, 0, 26, 128, 6);
-    u8g2_DrawBox(u, 2, 28, w, 2);
-    return false;
-  }
-
-  // Rolled over: count badge on the left
-  char cnt[6];
-  if (count > 99) sprintf(cnt, "99");
-  else            sprintf(cnt, "%u", (unsigned)count);
-  u8g2_DrawBox(u, 0, 0, 34, 32);        // square corners: clean when inverted
-  u8g2_SetDrawColor(u, 0);
-  u8g2_SetFont(u, u8g2_font_helvB08_tr);
-  scr_center(u, "FULL", 0, 34, 9);
-  u8g2_SetFont(u, count > 9 ? u8g2_font_helvB14_tn : u8g2_font_logisoso18_tn);
-  scr_center(u, cnt, 0, 34, 29);
-  u8g2_SetDrawColor(u, 1);
-
-  // Time of the current cycle on the right, with its own bar
-  u8g2_SetFont(u, u8g2_font_logisoso18_tn);
-  scr_center(u, buf, 36, 128, 21);
-  int w = remaining * 88 / limit;
-  bool inv = count & 1;
-  if (inv) {
-    // Inverted: put the bar in a strip that shows dark, so at least 2 dark
-    // rows (24-25) separate its frame from the lit countdown area above.
-    u8g2_DrawBox(u, 36, 24, 92, 8);
+    // Normal: big time across the whole screen
+    u8g2_SetFont(u, u8g2_font_logisoso28_tn);
+    scr_center(u, buf, 0, 128, 30);
+    x0 = 0;
+    x1 = 128;
+  } else {
+    // Rolled over: count badge on the left, time on the right
+    char cnt[6];
+    if (count > 99) sprintf(cnt, "99");
+    else            sprintf(cnt, "%u", (unsigned)count);
+    u8g2_DrawBox(u, 0, 0, 34, 32);      // square corners: clean when inverted
     u8g2_SetDrawColor(u, 0);
+    u8g2_SetFont(u, u8g2_font_helvB08_tr);
+    scr_center(u, "FULL", 0, 34, 9);
+    u8g2_SetFont(u, count > 9 ? u8g2_font_helvB14_tn : u8g2_font_logisoso18_tn);
+    scr_center(u, cnt, 0, 34, 29);
+    u8g2_SetDrawColor(u, 1);
+
+    u8g2_SetFont(u, u8g2_font_logisoso22_tn);
+    scr_center(u, buf, 35, 128, 27);
+    x0 = 35;                             // sweep the time area only, so the
+    x1 = 128;                            // badge always looks the same
   }
-  u8g2_DrawFrame(u, 37, 26, 91, 6);
-  u8g2_DrawBox(u, 39, 28, w, 2);
+
+  u8g2_SetDrawColor(u, 2);                // XOR
+  u8g2_DrawBox(u, x0, 0, (uint32_t)inCycle * (x1 - x0) / limit, 32);
   u8g2_SetDrawColor(u, 1);
-  return inv;
+  return count & 1;
 }

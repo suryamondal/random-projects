@@ -1,6 +1,7 @@
 # USB Dashcam Recording Timer
 
-Counts down from 3:00:00 while the dashcam is powered and resumes after power loss.
+Counts down from 3:00:00 while the dashcam is powered and resumes after power loss. Instead of a
+progress bar, the screen inverts from left to right as the card fills.
 At 0 it rolls over to 3:00:00, a "FULL" count goes up by one and the whole display inverts
 (it flips between normal and inverted at each rollover). The report (`latex/`) shows every screen.
 A total driven time is kept alongside the countdown. The Pro Mini's own RESET button:
