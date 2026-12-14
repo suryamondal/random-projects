@@ -35,7 +35,11 @@
 #include "screen.h"
 
 // ---------------- Configuration ----------------
+#ifdef TEST_LIMIT_S                             // test builds only, e.g.
+const uint32_t LIMIT_SECONDS   = TEST_LIMIT_S;  // -DTEST_LIMIT_S=60
+#else
 const uint32_t LIMIT_SECONDS   = 3UL * 3600UL;  // 3 h = 64 GB card
+#endif
 const uint16_t SAVE_INTERVAL_S = 30;            // save period (seconds)
 const uint16_t POWER_UP_ADD_S  = 15;            // added at each power-up to make
                                                 // up for the unsaved 0-30 s
