@@ -68,8 +68,10 @@ picks up where it left off every time the vehicle is started.
         power-up to make up for time not yet saved.
   \item At zero, rolls over to \texttt{3:00:00}, increments a \textsc{full}
         count and inverts the whole display.
-  \item Press the Pro Mini's own RESET button twice to start a new card;
-        no extra button is needed.
+  \item Keeps a \textbf{total driven time} alongside the countdown.
+  \item Uses the Pro Mini's own RESET button, no extra button: one press
+        shows the total, a second clears the countdown, a third clears the
+        total.
   \item Powered from the dashcam's own USB cable; no battery.
 \end{itemize}
 
@@ -178,7 +180,7 @@ tapped to power the Pro Mini.
   \node[pinlbl, anchor=east] at (8.4,6.2) {RESET};
   \draw[gray, -latex] (11.2,6.2)
     node[right, font=\scriptsize, text=black, align=left]
-      {on-board RESET button:\\press, then press again\\to clear the timer}
+      {on-board RESET button:\\1st press: show total\\2nd: clear timer, 3rd: clear total}
     -- (9.3,6.2);
 \end{circuitikz}
 }
@@ -271,15 +273,30 @@ different from how it looked a moment before.
 \oled{count-2}{Second rollover (count 2): display back to normal}
 \oled{count-12}{Two-digit counts use a narrower font (shown: 12 rollovers, normal)}
 
-\section{Clearing the timer}
-Pressing the Pro Mini's RESET button restarts the board, which carries on
-with the exact time and then asks for a second press. The bar shows how
-long is left to make it. A second press while the prompt is shown clears
-the time to \texttt{3:00:00} and the count to zero. If no second press
-comes, the prompt disappears after a few seconds and the timer carries on
-as before.
+\section{Total time and clearing}
+Each press of the Pro Mini's RESET button restarts the board, which carries
+on with the exact times and moves one step through this sequence:
 
-\oled{prompt}{After one press of RESET}
+\begin{enumerate}
+  \item \textbf{First press:} shows the \textbf{total driven time} and
+        \texttt{RESET: CLEAR TIMER}.
+  \item \textbf{Second press:} clears the countdown to \texttt{3:00:00}
+        and the \textsc{full} count to zero, then shows
+        \texttt{RESET: CLEAR TOTAL}.
+  \item \textbf{Third press:} clears the total driven time.
+\end{enumerate}
+
+While a prompt is shown, an inverted area sweeps the whole screen from left
+to right over \SI{6}{s}. The next press must come before it reaches the
+right edge; otherwise the prompt disappears and the countdown screen
+returns, with nothing cleared. A press in the first second does nothing
+(see Section~\ref{sec:clear}).
+
+The total is shown as \texttt{H:MM:SS} up to 99 hours, then as
+\texttt{H:MM}.
+
+\oled{press-1}{First press: total driven time (123\,h\,45\,min), sweep one third across}
+\oled{press-2}{Second press: countdown cleared; a third press would clear the total}
 
 %======================================================================
 \chapter{Firmware}
@@ -315,7 +332,7 @@ Each power cycle is thus off by at most $\pm$\SI{15}{s}, and over many
 trips the errors average out instead of all piling up in one
 direction.
 
-Each save is a 9-byte record:
+Each save is a 13-byte record:
 
 \begin{center}
 \begin{tabular}{@{}lll@{}}
@@ -323,13 +340,14 @@ Each save is a 9-byte record:
 Field & Size & Meaning \\
 \midrule
 \texttt{seq}     & 4 bytes & Save counter; the highest valid value is the newest \\
-\texttt{elapsed} & 4 bytes & Seconds counted since the last reset \\
+\texttt{elapsed} & 4 bytes & Seconds since the countdown was cleared \\
+\texttt{total}   & 4 bytes & Total driven seconds since the total was cleared \\
 \texttt{crc}     & 1 byte  & CRC-8 of the other six bytes \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-Records are written in turn to 113 slots that fill the 1\,KB EEPROM, a
+Records are written in turn to 78 slots that fill the 1\,KB EEPROM, a
 ring buffer. At power-up the firmware reads every slot, discards slots that
 are blank or fail the CRC check, and resumes from the one with the highest
 \texttt{seq}.
@@ -337,7 +355,7 @@ are blank or fail the CRC check, and resumes from the one with the highest
 This design has two benefits:
 \begin{description}
   \item[Wear levelling.] One save every \SI{30}{s} is 360 saves per 3-hour
-        card, or about 3.2 writes per slot. The EEPROM is rated for
+        card, or about 4.6 writes per slot. The EEPROM is rated for
         100\,000 writes per cell, so it will last for tens of thousands of
         cards.
   \item[Safe against power cuts.] If power is lost in the middle of a save,
@@ -354,22 +372,25 @@ restarts the microcontroller. The firmware instead works out at start-up
 The ATmega328P's RAM keeps its contents through a reset as long as power
 stays on, but holds random data after power-up. While running, the firmware
 keeps a small block in a \texttt{.noinit} RAM section (not cleared at
-start-up) holding a magic number, the exact elapsed time, an
-\emph{armed} flag and a check word. At start-up:
+start-up) holding a magic number, the exact countdown and total times, an
+\emph{armed} value saying what the next press will do, and a check word.
+At start-up:
 
 \begin{description}
   \item[Block not valid --- power-up.] Resume from EEPROM and add
-        \SI{15}{s}, as above.
+        \SI{15}{s} to both times, as above.
   \item[Block valid, not armed --- first RESET press.] Resume with the
-        exact time from RAM (nothing is lost, nothing is added) and show
-        \texttt{PRESS RESET AGAIN}. From \SI{1}{s} to \SI{6}{s} after
-        start-up the block is marked \emph{armed}.
-  \item[Block valid and armed --- second press.] Clear the timer to zero
-        and save at once.
+        exact times from RAM (nothing is lost, nothing is added) and show
+        the total with \texttt{RESET: CLEAR TIMER}.
+  \item[Armed to clear the timer --- second press.] Clear the countdown,
+        save at once, and show \texttt{RESET: CLEAR TOTAL}.
+  \item[Armed to clear the total --- third press.] Clear the total and
+        save at once.
 \end{description}
 
+A prompt arms the block only from \SI{1}{s} to \SI{6}{s} after start-up.
 The \SI{1}{s} lower limit means two supply dips in quick succession (for
-example while cranking the engine) cannot clear the timer, even if the
+example while cranking the engine) cannot clear anything, even if the
 first dip reset the board without wiping its RAM.
 
 \section{Display code}
@@ -392,7 +413,7 @@ Constant & Default & Meaning \\
 \texttt{LIMIT\_SECONDS}   & 10800 (\SI{3}{h}) & Countdown length \\
 \texttt{SAVE\_INTERVAL\_S} & 30               & Seconds between EEPROM saves \\
 \texttt{POWER\_UP\_ADD\_S}  & 15               & Seconds added at each power-up \\
-\texttt{CLEAR\_MIN\_MS}    & 1000             & Second RESET press accepted from\ldots \\
+\texttt{CLEAR\_MIN\_MS}    & 1000             & Next RESET press accepted from\ldots \\
 \texttt{CLEAR\_WINDOW\_MS} & 6000             & \ldots until this long after start-up \\
 \bottomrule
 \end{tabular}
@@ -520,8 +541,12 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
 \begin{enumerate}
   \item Insert a freshly formatted card in the dashcam.
   \item Press the Pro Mini's RESET button, wait for
-        \texttt{PRESS RESET AGAIN}, and press it again; the display shows
-        \texttt{3:00:00}.
+        \texttt{RESET: CLEAR TIMER}, and press it again; the display shows
+        \texttt{RESET: CLEAR TOTAL}. Let the sweep finish (do not press a
+        third time unless you want to clear the total driven time). The
+        countdown then shows \texttt{3:00:00}.
+  \item To see the total driven time at any moment, press RESET once and
+        let the sweep finish; nothing is cleared.
   \item Drive as normal. The timer counts down whenever the dashcam is
         powered and pauses when it is not.
   \item When the display inverts and the \textsc{full} badge appears, the card

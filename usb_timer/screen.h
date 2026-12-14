@@ -12,29 +12,52 @@ static void scr_fmtHMS(char *buf, uint32_t s) {
           (unsigned)(s % 60));
 }
 
+// Total driven time: H:MM:SS up to 99 h, then H:MM (e.g. 1234:56).
+static void scr_fmtTotal(char *buf, uint32_t s) {
+  uint32_t h = s / 3600;
+  if (h < 100) scr_fmtHMS(buf, s);
+  else sprintf(buf, "%lu:%02u", (unsigned long)h, (unsigned)((s / 60) % 60));
+}
+
 static void scr_center(u8g2_t *u, const char *txt, int x0, int x1, int baseline) {
   int w = u8g2_GetStrWidth(u, txt);
   u8g2_DrawStr(u, x0 + (x1 - x0 - w) / 2, baseline, txt);
 }
 
-// elapsed: seconds since reset; every `limit` seconds is one rollover.
-// prompt:  after a RESET press, ask for a second press; the bar shows the
-//          time left (promptLeftMs of promptTotalMs) to make it.
+// Prompt stages after a RESET press (stage 0 = normal screen)
+#define SCR_STAGE_CLEAR_TIMER 1   // next press clears the countdown
+#define SCR_STAGE_CLEAR_TOTAL 2   // next press clears the total
+
+// elapsed:  seconds since the countdown was cleared; every `limit` seconds
+//           is one rollover.
+// total:    total driven (powered) time, seconds.
+// stage:    0, or a prompt stage: shows the total and what the next RESET
+//           press does. windowMs of windowTotalMs has passed since the press;
+//           an inverted area sweeps the whole screen from left to right, and
+//           when it reaches the right edge the chance to press is over.
 // Returns true when the whole display should be shown inverted: the display
 // inverts at every rollover (odd counts inverted, even counts normal).
-static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t limit,
-                     bool prompt, uint16_t promptLeftMs, uint16_t promptTotalMs) {
+static bool scr_draw(u8g2_t *u, uint32_t elapsed, uint32_t total, uint32_t limit,
+                     uint8_t stage, uint16_t windowMs, uint16_t windowTotalMs) {
   char buf[16];
   u8g2_ClearBuffer(u);
   u8g2_SetDrawColor(u, 1);
 
-  if (prompt) {
+  if (stage) {
     u8g2_SetFont(u, u8g2_font_helvB08_tr);
-    scr_center(u, "PRESS RESET AGAIN", 0, 128, 9);
-    scr_center(u, "TO CLEAR THE TIMER", 0, 128, 20);
-    int w = (uint32_t)promptLeftMs * 124 / promptTotalMs;
-    u8g2_DrawFrame(u, 0, 25, 128, 7);
-    u8g2_DrawBox(u, 2, 27, w, 3);
+    scr_center(u, stage == SCR_STAGE_CLEAR_TIMER ? "RESET: CLEAR TIMER"
+                                                 : "RESET: CLEAR TOTAL",
+               0, 128, 9);
+    u8g2_DrawStr(u, 0, 29, "TOTAL");
+    scr_fmtTotal(buf, total);
+    u8g2_SetFont(u, u8g2_font_logisoso16_tn);
+    u8g2_DrawStr(u, 128 - u8g2_GetStrWidth(u, buf), 31, buf);
+    // Sweep: invert everything left of x
+    uint32_t x = (uint32_t)windowMs * 128 / windowTotalMs;
+    if (x > 128) x = 128;
+    u8g2_SetDrawColor(u, 2);              // XOR
+    u8g2_DrawBox(u, 0, 0, x, 32);
+    u8g2_SetDrawColor(u, 1);
     return false;
   }
 

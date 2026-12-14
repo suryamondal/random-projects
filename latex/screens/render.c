@@ -43,15 +43,18 @@ int main(void) {
   u8g2_Setup_ssd1306_128x32_univision_f(&u, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   const uint32_t L = 3UL * 3600UL;
 
-  struct { const char *name; uint32_t elapsed; int prompt; uint16_t promptLeftMs; } s[] = {
-    {"normal",       2 * 3600 + 15 * 60 + 7,  0, 0},  /* 0:44:53 left      */
-    {"count-1",      L + 5,                   0, 0},  /* first rollover: inverted */
-    {"count-2",      2 * L + 3600,            0, 0},  /* second: normal again     */
-    {"count-12",     12 * L + 600,            0, 0},
-    {"prompt",       5000,                    1, 3500},
+  const uint32_t T = 123UL * 3600 + 45 * 60 + 12;  /* total driven 123:45 */
+
+  struct { const char *name; uint32_t elapsed; uint32_t total; int stage; uint16_t windowMs; } s[] = {
+    {"normal",      2 * 3600 + 15 * 60 + 7, T, 0, 0},     /* 0:44:53 left            */
+    {"count-1",     L + 5,                  T, 0, 0},     /* first rollover: inverted */
+    {"count-2",     2 * L + 3600,           T, 0, 0},     /* second: normal again     */
+    {"count-12",    12 * L + 600,           T, 0, 0},
+    {"press-1",     5000,                   T, SCR_STAGE_CLEAR_TIMER, 2000},
+    {"press-2",     0,                      T, SCR_STAGE_CLEAR_TOTAL, 4000},
   };
   for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++) {
-    int inv = scr_draw(&u, s[i].elapsed, L, s[i].prompt, s[i].promptLeftMs, 6000);
+    int inv = scr_draw(&u, s[i].elapsed, s[i].total, L, s[i].stage, s[i].windowMs, 6000);
     dump(&u, s[i].name, inv);
   }
   return 0;

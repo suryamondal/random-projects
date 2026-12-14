@@ -14,13 +14,18 @@
  *  cycle. To make up for it, POWER_UP_ADD_S (15 s, the average loss) is added
  *  at every power-up.
  *  Records go into a CRC-protected ring buffer spread across the whole 1 KB
- *  EEPROM, so wear is spread over 113 slots and a write torn by power loss
+ *  EEPROM, so wear is spread over 78 slots and a write torn by power loss
  *  is simply ignored (the previous record is still valid).
  *
- * Clearing the timer (after swapping the card) uses the Pro Mini's own RESET
- * button: press it once, the screen asks to press again, and a second press
- * between CLEAR_MIN_MS and CLEAR_WINDOW_MS later clears the timer. A single
- * press just restarts the board and carries on with the exact time from RAM.
+ * A total driven (powered) time is kept alongside the countdown.
+ *
+ * The Pro Mini's own RESET button (each press restarts the board, which
+ * carries on with the exact times from RAM):
+ *   1st press: show the total and "RESET: CLEAR TIMER"
+ *   2nd press: clear the countdown, show "RESET: CLEAR TOTAL"
+ *   3rd press: clear the total
+ * Each next press counts only between CLEAR_MIN_MS and CLEAR_WINDOW_MS after
+ * the previous one; an inverted area sweeps across the screen meanwhile.
  *
  * Telling a RESET press from a power-up: SRAM keeps its contents through a
  * reset but not through power loss. The live time is mirrored into a
@@ -43,8 +48,8 @@ const uint32_t LIMIT_SECONDS   = 3UL * 3600UL;  // 3 h = 64 GB card
 const uint16_t SAVE_INTERVAL_S = 30;            // save period (seconds)
 const uint16_t POWER_UP_ADD_S  = 15;            // added at each power-up to make
                                                 // up for the unsaved 0-30 s
-const uint16_t CLEAR_MIN_MS    = 1000;          // 2nd RESET press accepted from...
-const uint16_t CLEAR_WINDOW_MS = 6000;          // ...to this long after the 1st
+const uint16_t CLEAR_MIN_MS    = 1000;          // next RESET press accepted from...
+const uint16_t CLEAR_WINDOW_MS = 6000;          // ...to this long after the last
 // ------------------------------------------------
 
 U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
@@ -52,11 +57,12 @@ U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
 // ---------------- EEPROM ring buffer ----------------
 struct Record {
   uint32_t seq;      // increases with every save; highest valid = newest
-  uint32_t elapsed;  // seconds powered since last reset
+  uint32_t elapsed;  // seconds since the countdown was cleared
+  uint32_t total;    // total driven (powered) seconds
   uint8_t  crc;
 };
-const uint8_t  SLOT_SIZE = sizeof(Record);               // 9 bytes
-const uint16_t NUM_SLOTS = (E2END + 1) / SLOT_SIZE;      // 113 on ATmega328P
+const uint8_t  SLOT_SIZE = sizeof(Record);               // 13 bytes
+const uint16_t NUM_SLOTS = (E2END + 1) / SLOT_SIZE;      // 78 on ATmega328P
 
 uint32_t gSeq      = 0;
 uint16_t gNextSlot = 0;
@@ -75,22 +81,33 @@ static uint8_t crc8(const uint8_t *d, uint8_t n) {        // Dallas/Maxim CRC-8
   return crc;
 }
 
+// ---------------- Timekeeping ----------------
+uint32_t gElapsed = 0;   // whole seconds since the countdown was cleared
+uint32_t gTotal   = 0;   // total driven seconds
+uint16_t gMsAccum = 0;   // sub-second remainder
+uint32_t lastMs = 0;
+uint32_t lastSaved = 0;  // gTotal at the last save
+
 // Each save goes to the next slot, so a write torn by power loss never
 // damages the previous (still valid) record.
-static void saveElapsed(uint32_t elapsed) {
+static void saveState() {
   Record r;
   r.seq = ++gSeq;
-  r.elapsed = elapsed;
+  r.elapsed = gElapsed;
+  r.total = gTotal;
   r.crc = crc8((const uint8_t *)&r, sizeof(Record) - 1);
   eeprom_update_block(&r, (void *)(gNextSlot * SLOT_SIZE), sizeof(Record));
   gNextSlot = (gNextSlot + 1) % NUM_SLOTS;
+  lastSaved = gTotal;
 }
 
-static uint32_t loadElapsed(bool *found_out) {
+// Finds the newest valid record. Sets the next slot to write; loads the
+// times into gElapsed/gTotal only if `apply`. Returns true if one was found.
+static bool loadState(bool apply) {
   bool found = false;
   uint32_t bestSeq = 0;
   uint16_t bestSlot = 0;
-  uint32_t bestElapsed = 0;
+  Record best;
   for (uint16_t s = 0; s < NUM_SLOTS; s++) {
     Record r;
     eeprom_read_block(&r, (const void *)(s * SLOT_SIZE), sizeof(Record));
@@ -100,21 +117,18 @@ static uint32_t loadElapsed(bool *found_out) {
       found = true;
       bestSeq = r.seq;
       bestSlot = s;
-      bestElapsed = r.elapsed;
+      best = r;
     }
   }
-  *found_out = found;
-  if (!found) return 0;
+  if (!found) return false;
   gSeq = bestSeq;
   gNextSlot = (bestSlot + 1) % NUM_SLOTS;
-  return bestElapsed;
+  if (apply) {
+    gElapsed = best.elapsed;
+    gTotal = best.total;
+  }
+  return true;
 }
-
-// ---------------- Timekeeping ----------------
-uint32_t gElapsed = 0;   // whole seconds
-uint16_t gMsAccum = 0;   // sub-second remainder
-uint32_t lastMs = 0;
-uint32_t lastSaved = 0;
 
 static void tick() {
   uint32_t now = millis();
@@ -123,30 +137,27 @@ static void tick() {
   while (acc >= 1000) {
     acc -= 1000;
     gElapsed++;
+    gTotal++;
   }
   gMsAccum = acc;
 }
 
-static void resetTimer() {
-  gElapsed = 0;
-  gMsAccum = 0;
-  saveElapsed(0);
-  lastSaved = 0;
-}
 
 // ---------------- RESET-button detection (survives reset, not power-off) ----
 const uint32_t RAM_MAGIC = 0x55D7C0DEUL;
 struct RamState {
   uint32_t magic;
   uint32_t elapsed;
+  uint32_t total;
   uint16_t msAccum;
-  uint8_t  armed;     // 1 = first press seen, waiting for a second press
-  uint32_t check;     // ~(magic ^ elapsed ^ msAccum ^ armed)
+  uint8_t  armed;     // what a RESET press now does: 0 = show the prompt,
+                      // SCR_STAGE_CLEAR_TIMER / _TOTAL = clear that
+  uint32_t check;     // ~(magic ^ elapsed ^ total ^ msAccum ^ armed)
 };
 RamState gRam __attribute__((section(".noinit")));
 
 static uint32_t ramCheck() {
-  return ~(gRam.magic ^ gRam.elapsed ^ gRam.msAccum ^ gRam.armed);
+  return ~(gRam.magic ^ gRam.elapsed ^ gRam.total ^ gRam.msAccum ^ gRam.armed);
 }
 static bool ramValid() {
   return gRam.magic == RAM_MAGIC && gRam.check == ramCheck();
@@ -154,6 +165,7 @@ static bool ramValid() {
 static void ramStore(uint8_t armed) {
   gRam.magic = RAM_MAGIC;
   gRam.elapsed = gElapsed;
+  gRam.total = gTotal;
   gRam.msAccum = gMsAccum;
   gRam.armed = armed;
   gRam.check = ramCheck();
@@ -161,10 +173,10 @@ static void ramStore(uint8_t armed) {
 
 // ---------------- Display ----------------
 // Drawing lives in screen.h so the report can render the same screens.
-static void drawScreen(uint32_t elapsed, bool prompt, uint16_t promptLeftMs) {
+static void drawScreen(uint8_t stage, uint16_t windowMs) {
   static bool inverted = false;
-  bool inv = scr_draw(oled.getU8g2(), elapsed, LIMIT_SECONDS,
-                      prompt, promptLeftMs, CLEAR_WINDOW_MS);
+  bool inv = scr_draw(oled.getU8g2(), gElapsed, gTotal, LIMIT_SECONDS,
+                      stage, windowMs, CLEAR_WINDOW_MS);
   oled.sendBuffer();
   if (inv != inverted) {                 // SSD1306: A7 = invert, A6 = normal
     oled.sendF("c", inv ? 0xA7 : 0xA6);
@@ -173,36 +185,43 @@ static void drawScreen(uint32_t elapsed, bool prompt, uint16_t promptLeftMs) {
 }
 
 // ---------------- Main ----------------
-bool gPrompt = false;    // showing "press RESET again to clear"
+uint8_t gStage = 0;      // prompt shown after a RESET press (0 = none)
 
 void setup() {
   if (ramValid()) {
-    // RESET button (power stayed on): RAM has the exact time.
+    // RESET button (power stayed on): RAM has the exact times.
     gElapsed = gRam.elapsed;
+    gTotal = gRam.total;
     gMsAccum = gRam.msAccum;
-    bool found;
-    loadElapsed(&found);                 // only to find the next EEPROM slot
-    if (gRam.armed) {
-      resetTimer();                      // second press: clear
-      ramStore(0);
-    } else {
-      gPrompt = true;                    // first press: ask for a second
-      ramStore(1);
+    loadState(false);                    // only to find the next EEPROM slot
+    switch (gRam.armed) {
+      case SCR_STAGE_CLEAR_TIMER:        // 2nd press: clear the countdown
+        gElapsed = 0;
+        saveState();
+        gStage = SCR_STAGE_CLEAR_TOTAL;
+        break;
+      case SCR_STAGE_CLEAR_TOTAL:        // 3rd press: clear the total
+        gTotal = 0;
+        saveState();
+        gStage = 0;
+        break;
+      default:                           // 1st press: show the total
+        gStage = SCR_STAGE_CLEAR_TIMER;
+        break;
     }
   } else {
     // Power-up: resume from EEPROM.
-    bool resumed;
-    gElapsed = loadElapsed(&resumed);
-    if (resumed) {
+    if (loadState(true)) {
       // Up to SAVE_INTERVAL_S was counted but not saved before power went
       // down; add the average (half the interval) and save it at once so the
       // adjustment is kept even if power drops again before the next save.
       gElapsed += POWER_UP_ADD_S;
-      saveElapsed(gElapsed);
+      gTotal += POWER_UP_ADD_S;
+      saveState();
     }
-    ramStore(0);
   }
-  lastSaved = gElapsed;
+  lastSaved = gTotal;
+  ramStore(0);
 
   oled.begin();
   oled.setBusClock(400000);
@@ -213,30 +232,25 @@ void setup() {
 
 void loop() {
   tick();
-  uint32_t elapsed = gElapsed;
 
-  // Periodic save
-  if (elapsed - lastSaved >= SAVE_INTERVAL_S) {
-    saveElapsed(elapsed);
-    lastSaved = elapsed;
-  }
+  // Periodic save (gTotal never goes back, so it measures time since a save)
+  if (gTotal - lastSaved >= SAVE_INTERVAL_S) saveState();
 
-  // Second RESET press is accepted only between CLEAR_MIN_MS and
-  // CLEAR_WINDOW_MS after the first, so two quick supply dips (engine
-  // cranking) cannot clear the timer.
+  // The next RESET press acts only between CLEAR_MIN_MS and CLEAR_WINDOW_MS
+  // after start-up, so two quick supply dips (engine cranking) cannot clear
+  // anything.
   uint32_t now = millis();
-  bool armed = gPrompt && now >= CLEAR_MIN_MS && now < CLEAR_WINDOW_MS;
-  if (gPrompt && now >= CLEAR_WINDOW_MS) gPrompt = false;
-  ramStore(armed);
+  if (gStage && now >= CLEAR_WINDOW_MS) gStage = 0;
+  ramStore(gStage && now >= CLEAR_MIN_MS ? gStage : 0);
 
-  // Redraw on change only
+  // Redraw when the time changes, and while a prompt sweep is running
   static uint32_t lastDrawn = 0xFFFFFFFFUL;
-  static uint16_t lastPromptS = 0xFFFF;
-  uint16_t promptLeftMs = gPrompt ? CLEAR_WINDOW_MS - now : 0;
-  uint16_t promptS = gPrompt ? promptLeftMs / 100 : 0xFFFF;  // bar steps
-  if (elapsed != lastDrawn || promptS != lastPromptS) {
-    drawScreen(elapsed, gPrompt, promptLeftMs);
-    lastDrawn = elapsed;
-    lastPromptS = promptS;
+  static uint8_t lastSweep = 0xFF;
+  uint16_t windowMs = gStage ? now : 0;
+  uint8_t sweep = gStage ? (uint32_t)now * 128 / CLEAR_WINDOW_MS : 0xFF;
+  if (gTotal != lastDrawn || sweep != lastSweep) {
+    drawScreen(gStage, windowMs);
+    lastDrawn = gTotal;
+    lastSweep = sweep;
   }
 }

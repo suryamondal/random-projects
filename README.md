@@ -3,8 +3,10 @@
 Counts down from 3:00:00 while the dashcam is powered and resumes after power loss.
 At 0 it rolls over to 3:00:00, a "FULL" count goes up by one and the whole display inverts
 (it flips between normal and inverted at each rollover). The report (`latex/`) shows every screen.
-To clear after a card swap, press the Pro Mini's own RESET button, then press it again
-while the screen says PRESS RESET AGAIN. One press on its own changes nothing.
+A total driven time is kept alongside the countdown. The Pro Mini's own RESET button:
+1st press shows the total and "RESET: CLEAR TIMER"; a 2nd press clears the countdown and shows
+"RESET: CLEAR TOTAL"; a 3rd press clears the total. Each next press must come within 6 s
+(an inverted area sweeps across the screen meanwhile); otherwise nothing is cleared.
 
 ## Parts
 - Arduino Pro Mini 5V/16 MHz
@@ -96,12 +98,12 @@ arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -P arduinoasisp -p
 | `LIMIT_SECONDS` | 10800 (3 h) | Countdown length |
 | `SAVE_INTERVAL_S` | 30 | Save period (set 60 for 1 min) |
 | `POWER_UP_ADD_S` | 15 | Seconds added to the elapsed time at each power-up |
-| `CLEAR_MIN_MS` | 1000 | Second RESET press accepted from (ms after start-up)… |
+| `CLEAR_MIN_MS` | 1000 | Next RESET press accepted from (ms after start-up)… |
 | `CLEAR_WINDOW_MS` | 6000 | …until this long after start-up |
 
 ## Accuracy and EEPROM life
 - Timing comes from the Pro Mini's clock. Boards with a ceramic resonator can drift ±0.5 %,
   which is up to about ±1 minute over 3 h. Boards with a crystal are much closer.
-- Saves go into a CRC-checked ring of 113 slots across the EEPROM. At one save every 30 s that is
-  about 3.2 writes per slot for each 3-hour card, so the EEPROM will last tens of thousands of cards.
+- Saves go into a CRC-checked ring of 78 slots across the EEPROM. At one save every 30 s that is
+  about 4.6 writes per slot for each 3-hour card, so the EEPROM will last tens of thousands of cards.
   A save that is cut off by power loss is ignored and the previous save is used.

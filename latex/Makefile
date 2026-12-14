@@ -4,7 +4,7 @@ DOC := report
 U8G2    ?= $(HOME)/Arduino/libraries/U8g2/src
 FW      := ../usb_timer
 BUILD   := build
-SCREENS := normal count-1 count-2 count-12 prompt
+SCREENS := normal count-1 count-2 count-12 press-1 press-2
 PNGS    := $(SCREENS:%=$(BUILD)/%.png)
 
 .PHONY: all screens clean distclean view
