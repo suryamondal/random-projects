@@ -33,15 +33,53 @@ Notes
   15 s (the average loss) is taken off the time left at every power-up (`POWER_UP_ADD_S`).
 
 ## Build / upload
-- Library: **U8g2** (Library Manager)
-- Board: *Arduino Pro or Pro Mini*, Processor: *ATmega328P (5V, 16 MHz)*
-- Upload with a USB-serial (FTDI/CH340) adapter. The adapter feeds VCC and USB feeds RAW, so they are
-  not tied together, but unplugging the dashcam USB while programming is still the simplest habit.
+The Pro Mini is programmed with an **Arduino UNO R4 WiFi running ArduinoISP** ("Arduino as ISP").
+It writes the chip directly over SPI, so no reset timing is needed.
+
+### Programming connections
+| UNO R4 WiFi | Pro Mini | Signal |
+|---|---|---|
+| D13 | D13 | SCK |
+| D12 | D12 | MISO |
+| D11 | D11 | MOSI |
+| D10 | RST (pin) | reset |
+| 5V | VCC | power |
+| GND | GND | ground |
+
+- These are SPI pins, not serial: SCK is the clock, MOSI carries data from the R4 to the Pro Mini,
+  MISO carries data back. They connect straight through (D11→D11, D12→D12, D13→D13), and
+  TX/RX (D1/D0) are not used.
+- All of these are edge pins on the Pro Mini.
+- Unplug the dashcam USB while programming, so the Pro Mini is not also powered through RAW.
+- The OLED can stay connected.
+- Optional status LEDs on the R4 (each via 220 Ω to GND): D9 heartbeat, D8 error, D7 programming.
+
+### Steps
+1. Load ArduinoISP onto the R4: *File → Examples → 11.ArduinoISP → ArduinoISP*, board
+   *Arduino UNO R4 WiFi*, Upload.
+2. Install the **U8g2** library (Library Manager).
+3. Select board *Arduino Pro or Pro Mini*, processor *ATmega328P (5V, 16 MHz)*, programmer
+   *Arduino as ISP*.
+4. Open `usb_timer.ino` and use *Sketch → **Upload Using Programmer*** (the normal Upload button
+   does not work with this setup).
 
 ```
+arduino-cli lib install U8g2
 arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 usb_timer
-arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -p /dev/ttyUSB0 usb_timer
+arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 -P arduinoasisp -p /dev/ttyACM0 usb_timer
 ```
+
+Effects of programming over ISP
+- The Pro Mini's bootloader is overwritten. That is fine: the R4 is now the way to program it, and
+  the board starts slightly faster after RESET. *Tools → Burn Bootloader* puts it back if needed.
+- The EEPROM is erased, so the timer starts from 3:00:00 after each upload.
+
+If it fails
+- *"not in sync"* / *"programmer is not responding"*: after step 1, put a 10 µF capacitor between
+  the R4's RESET and GND (− to GND) so the R4 does not reset when the upload starts.
+- If ArduinoISP does not work on the R4 (it was written for AVR boards), the fallback is a
+  serial-passthrough sketch on the R4 with R4 D1 (TX) → Pro Mini RXI, R4 D0 (RX) → Pro Mini TXO,
+  5V → VCC, GND → GND, pressing the Pro Mini's RESET by hand as the upload starts (57600 baud).
 
 ## Settings (top of `usb_timer.ino`)
 | Constant | Default | Meaning |

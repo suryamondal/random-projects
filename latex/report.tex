@@ -9,6 +9,7 @@
 \usepackage{graphicx}
 \usepackage{listings}
 \usepackage{enumitem}
+\usepackage{float}
 \usepackage[hidelinks]{hyperref}
 
 \definecolor{wred}{RGB}{210,30,30}
@@ -398,20 +399,109 @@ Constant & Default & Meaning \\
 \end{center}
 
 \section{Building and uploading}
-Install the \textbf{U8g2} library from the Library Manager, select
-\emph{Arduino Pro or Pro Mini} with \emph{ATmega328P (5V, 16\,MHz)}, and
-upload through a USB-serial (FTDI or CH340) adapter. From the command line:
+The Pro Mini is programmed with an \textbf{Arduino UNO R4 WiFi} running the
+\textbf{ArduinoISP} sketch (``Arduino as ISP''). The R4 writes the
+ATmega328P's flash directly over SPI, so no reset timing is needed.
+Figure~\ref{fig:isp} shows the connections. Both boards use \SI{5}{V}
+logic, so the wires connect directly.
+
+\begin{figure}[H]
+\centering
+\begin{circuitikz}
+  % UNO R4 WiFi
+  \draw[box, fill=teal!70!black] (0,0) rectangle (3.2,4.6);
+  \node[font=\bfseries, align=center] at (1.6,5.05) {UNO R4 WiFi \footnotesize(ArduinoISP)};
+  % Pro Mini
+  \draw[box, fill=board] (9,0) rectangle (12.2,4.6);
+  \node[font=\bfseries, align=center] at (10.6,5.05) {Pro Mini 5\,V / 16\,MHz};
+  \foreach \y/\a/\b/\sty/\lbl in {
+      4.0/D13/D13/scl/SCK,
+      3.3/D12/D12/sda/MISO,
+      2.6/D11/D11/sig/MOSI,
+      1.9/D10/RST/dp/reset,
+      1.2/5V/VCC/vbus/+5\,V,
+      0.5/GND/GND/gnd/GND} {
+    \node[pinlbl, anchor=east] at (3.1,\y) {\a};
+    \node[pinlbl, anchor=west] at (9.1,\y) {\b};
+    \draw[\sty] (3.2,\y) -- (9,\y);
+    \node[pin] at (3.2,\y) {}; \node[pin] at (9,\y) {};
+    \node[font=\scriptsize, fill=white, inner sep=1pt] at (6.1,\y) {\lbl};
+  }
+\end{circuitikz}
+\caption{Programming the Pro Mini with a UNO R4 WiFi as ISP}
+\label{fig:isp}
+\end{figure}
+
+The four signal wires are the SPI bus, which is separate from the serial
+port (TX/RX) normally used for uploading:
+
+\begin{description}[nosep]
+  \item[SCK] (Serial Clock, D13): clock from the R4.
+  \item[MOSI] (Master Out, Slave In, D11): data from the R4 to the Pro Mini.
+  \item[MISO] (Master In, Slave Out, D12): data from the Pro Mini back to the R4.
+  \item[RST] the R4 holds the Pro Mini in reset, which puts it in
+        programming mode.
+\end{description}
+
+Unlike serial, where TX goes to RX, SPI pins connect straight through:
+D11 to D11, D12 to D12, D13 to D13.
+
+\begin{itemize}
+  \item All of these are edge pins on the Pro Mini; RST is the pin on the
+        short edge, not the button.
+  \item TX/RX (D1/D0) are not used.
+  \item Unplug the dashcam USB while programming, so the Pro Mini is not
+        also powered through RAW.
+  \item The OLED can stay connected; it does not use these pins.
+  \item Optional status LEDs on the R4, each through \SI{220}{\ohm} to GND:
+        D9 heartbeat, D8 error, D7 programming.
+\end{itemize}
+
+\subsection*{Steps}
+\begin{enumerate}
+  \item Load ArduinoISP onto the R4: \emph{File $\rightarrow$ Examples
+        $\rightarrow$ 11.ArduinoISP $\rightarrow$ ArduinoISP}, board
+        \emph{Arduino UNO R4 WiFi}, Upload.
+  \item Install the \textbf{U8g2} library from the Library Manager.
+  \item Select board \emph{Arduino Pro or Pro Mini}, processor
+        \emph{ATmega328P (5V, 16\,MHz)}, programmer \emph{Arduino as ISP}.
+  \item Open \texttt{usb\_timer.ino} and choose \emph{Sketch $\rightarrow$
+        Upload Using Programmer}. The normal Upload button does not work
+        with this setup.
+\end{enumerate}
+
+From the command line:
 
 \begin{lstlisting}
 arduino-cli lib install U8g2
 arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 usb_timer
 arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
-                    -p /dev/ttyUSB0 usb_timer
+                    -P arduinoasisp -p /dev/ttyACM0 usb_timer
 \end{lstlisting}
 
-Because USB \SI{5}{V} feeds RAW and the programming adapter feeds VCC, the
-two supplies are not tied directly together. Unplugging the dashcam USB
-while programming is still the simplest habit.
+\subsection*{Effects of programming over ISP}
+\begin{itemize}
+  \item The Pro Mini's bootloader is overwritten. That is fine: the R4 is
+        now the way to program it, and the board starts slightly faster
+        after RESET. \emph{Tools $\rightarrow$ Burn Bootloader} puts it back
+        if needed.
+  \item The EEPROM is erased, so the timer starts from \texttt{3:00:00}
+        after each upload.
+\end{itemize}
+
+\subsection*{If it fails}
+\begin{itemize}
+  \item \emph{``not in sync''} or \emph{``programmer is not responding''}:
+        after step 1, put a \SI{10}{\micro F} capacitor between the R4's
+        RESET and GND (negative leg to GND), so the R4 does not reset when
+        the upload starts.
+  \item If ArduinoISP does not work on the R4 (it was written for AVR boards
+        and the R4 uses a Renesas RA4M1), the fallback is a serial
+        passthrough sketch on the R4: R4 D1 (TX) $\rightarrow$ Pro Mini RXI,
+        R4 D0 (RX) $\rightarrow$ Pro Mini TXO, \SI{5}{V} and GND as above,
+        \SI{57600}{baud}. The Pro Mini's RESET button must then be pressed
+        by hand as the upload starts; this keeps the bootloader.
+\end{itemize}
 
 %======================================================================
 \chapter{Operation}
