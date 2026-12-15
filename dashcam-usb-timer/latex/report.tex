@@ -1,0 +1,619 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[siunitx]{circuitikz}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{wred}{RGB}{210,30,30}
+\definecolor{wgreen}{RGB}{20,140,50}
+\definecolor{board}{RGB}{20,90,160}
+\definecolor{oled}{RGB}{25,25,60}
+
+\tikzset{
+  wire/.style={line width=1.6pt, rounded corners=2pt},
+  vbus/.style={wire, wred},
+  gnd/.style={wire, black},
+  dp/.style={wire, wgreen},
+  dm/.style={wire, black!45},
+  sig/.style={wire, orange!85!black},
+  scl/.style={wire, violet},
+  sda/.style={wire, cyan!70!black},
+  pin/.style={circle, fill=white, draw=black, inner sep=1.3pt},
+  splice/.style={circle, fill=black, inner sep=2.2pt},
+  box/.style={draw, line width=1pt, rounded corners=3pt},
+  pinlbl/.style={font=\scriptsize\ttfamily, text=white},
+}
+
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible, frame=single,
+        framesep=4pt, backgroundcolor=\color{gray!8}, breaklines=true}
+
+\title{\textbf{USB Dashcam Recording Timer}\\[6pt]
+       \large Design, Wiring and Operation}
+\author{SSS Defence}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+%======================================================================
+\chapter{Overview}
+
+A dashcam writing to a \SI{64}{GB} memory card fills it in about three
+hours of recording. The timer in this report sits in series with the
+dashcam's USB power cable and counts down from \texttt{3:00:00} for as long
+as the cable is powered. When the count reaches zero the card is full and
+the dashcam starts overwriting its oldest footage. The timer then rolls
+over to \texttt{3:00:00}, adds one to a \textsc{full} count, and inverts the
+whole display so that the rollover cannot be missed. The count shows how many times the card
+has been filled since it was last swapped.
+
+The count survives power loss: the elapsed time is stored in the
+microcontroller's EEPROM and restored when power returns, so the timer
+picks up where it left off every time the vehicle is started.
+
+\section*{Key features}
+\begin{itemize}[nosep]
+  \item Counts down \SI{3}{h} of powered time, displayed as \texttt{H:MM:SS}
+        with the screen inverting from left to right as the card fills.
+  \item Resumes after power loss, taking \SI{15}{s} off the time left at each
+        power-up to make up for time not yet saved.
+  \item At zero, rolls over to \texttt{3:00:00}, increments a \textsc{full}
+        count and inverts the whole display.
+  \item Keeps a \textbf{total driven time} alongside the countdown.
+  \item Uses the Pro Mini's own RESET button, no extra button: one press
+        shows the total, a second clears the countdown, a third clears the
+        total.
+  \item Powered from the dashcam's own USB cable; no battery.
+\end{itemize}
+
+%======================================================================
+\chapter{Hardware}
+
+\section{Bill of materials}
+
+\begin{table}[h]
+\centering
+\begin{tabularx}{\linewidth}{@{}lXr@{}}
+\toprule
+Part & Description & Qty \\
+\midrule
+Arduino Pro Mini & ATmega328P, \SI{5}{V} / \SI{16}{MHz} & 1 \\
+OLED display     & 0.91\," 128$\times$32, SSD1306 controller, I\textsuperscript{2}C & 1 \\
+USB cable        & USB-A male to USB-A female extension, cut in the middle & 1 \\
+Hook-up wire, heat-shrink, enclosure & --- & --- \\
+\bottomrule
+\end{tabularx}
+\caption{Bill of materials}
+\end{table}
+
+\section{Wiring}
+
+Figure~\ref{fig:wiring} shows the complete wiring. The USB cable is cut and
+all four conductors are rejoined, so the dashcam is powered and connected
+exactly as before. The red (+\SI{5}{V}) and black (GND) conductors are also
+tapped to power the Pro Mini.
+
+\begin{figure}[h]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{circuitikz}
+
+  % ---------------- USB male (from car charger) ----------------
+  \draw[box, fill=gray!15] (0,0) rectangle (2,4.2);
+  \node[align=center, font=\small\bfseries] at (1,4.65) {USB male};
+  \node[align=center, font=\scriptsize] at (1,-0.45) {from car charger};
+  \foreach \y/\n in {3.6/VBUS +5V, 2.6/D$-$, 1.6/D$+$, 0.6/GND}
+    \node[font=\scriptsize, anchor=east] at (1.9,\y) {\n};
+
+  % ---------------- USB female (to dashcam) ----------------
+  \draw[box, fill=gray!15] (16,0) rectangle (18,4.2);
+  \node[align=center, font=\small\bfseries] at (17,4.65) {USB female};
+  \node[align=center, font=\scriptsize] at (17,-0.45) {to dashcam};
+  \foreach \y/\n in {3.6/VBUS +5V, 2.6/D$-$, 1.6/D$+$, 0.6/GND}
+    \node[font=\scriptsize, anchor=west] at (16.1,\y) {\n};
+
+  % ---------------- Cable pass-through ----------------
+  \draw[vbus] (2,3.6) -- (16,3.6);
+  \draw[dm]   (2,2.6) -- (16,2.6);
+  \draw[dp]   (2,1.6) -- (16,1.6);
+  \draw[gnd]  (2,0.6) -- (16,0.6);
+  \node[font=\scriptsize, fill=white, inner sep=1pt] at (10,2.6) {white (D$-$): rejoin straight through};
+  \node[font=\scriptsize, fill=white, inner sep=1pt] at (10,1.6) {green (D$+$): rejoin straight through};
+  \node[font=\scriptsize, text=wred, fill=white, inner sep=1pt] at (10,3.6) {red +5\,V};
+  \node[font=\scriptsize, fill=white, inner sep=1pt] at (10,0.6) {black GND};
+
+  % cut marks
+  \foreach \y in {3.6,2.6,1.6,0.6} \draw[thick, gray] (3.0,\y-0.18) -- (3.2,\y+0.18);
+  \node[font=\scriptsize, gray, align=center] at (3.1,-0.45) {cable cut\\here};
+
+  % ---------------- Pro Mini ----------------
+  \draw[box, fill=board] (5.5,5.6) rectangle (9.5,10.6);
+  \node[font=\bfseries, text=white, align=center] at (7.5,8.1) {Arduino\\Pro Mini\\5\,V / 16\,MHz};
+  % left pins
+  \node[pinlbl, anchor=west] at (5.6,9.6) {VCC};
+  \node[pinlbl, anchor=west] at (5.6,6.6) {GND};
+  \node[pinlbl, anchor=west] at (5.6,10.2) {RAW};
+  % right pins
+  \node[pinlbl, anchor=east] at (9.4,10.0) {VCC};
+  \node[pinlbl, anchor=east] at (9.4,9.4)  {GND};
+  \node[pinlbl, anchor=east] at (9.4,8.8)  {A5};
+  \node[pinlbl, anchor=east] at (9.4,8.2)  {A4};
+
+  % ---------------- Power taps ----------------
+  \draw[vbus] (4.2,3.6) node[splice]{} -- (4.2,10.2) -- (5.5,10.2);
+  \draw[gnd]  (4.8,0.6) node[splice]{} -- (4.8,6.6) -- (5.5,6.6);
+  % crossing hop: GND passes over red/white/green
+  \node[pin] at (5.5,10.2) {};
+  \node[pin] at (5.5,6.6) {};
+  \node[pin, fill=gray!40] at (5.5,9.6) {};
+  \draw[gray, -latex] (3.9,10.75) node[left, font=\scriptsize, text=black, align=right]{RAW: +5\,V in, through\\the on-board regulator} -- (5.4,10.3);
+  \draw[gray, -latex] (3.9,8.9) node[left, font=\scriptsize, text=black, align=right]{VCC: regulated\\output, $\approx$4.8\,V} -- (5.4,9.55);
+
+  % ---------------- OLED ----------------
+  \draw[box, fill=oled] (12,7.6) rectangle (16.2,10.4);
+  \draw[fill=black, draw=cyan!60] (12.9,8.1) rectangle (15.9,9.9);
+  \node[font=\ttfamily\bfseries, text=cyan!70] at (14.4,9.0) {2:59:59};
+  \node[pinlbl, anchor=west] at (12.05,10.0) {VCC};
+  \node[pinlbl, anchor=west] at (12.05,9.4)  {GND};
+  \node[pinlbl, anchor=west] at (12.05,8.8)  {SCL};
+  \node[pinlbl, anchor=west] at (12.05,8.2)  {SDA};
+  \node[font=\small\bfseries] at (14.1,10.85) {0.91\," OLED 128$\times$32 (I\textsuperscript{2}C)};
+
+  \draw[vbus] (9.5,10.0) -- (12,10.0);
+  \draw[gnd]  (9.5,9.4)  -- (12,9.4);
+  \draw[scl]  (9.5,8.8)  -- (12,8.8);
+  \draw[sda]  (9.5,8.2)  -- (12,8.2);
+  \foreach \y in {10.0,9.4,8.8,8.2} { \node[pin] at (9.5,\y) {}; \node[pin] at (12,\y) {}; }
+
+  % ---------------- On-board RESET button ----------------
+  \draw[fill=gray!25, rounded corners=1pt] (8.45,5.85) rectangle (9.25,6.55);
+  \draw[fill=gray!70] (8.85,6.2) circle (0.22);
+  \node[pinlbl, anchor=east] at (8.4,6.2) {RESET};
+  \draw[gray, -latex] (11.2,6.2)
+    node[right, font=\scriptsize, text=black, align=left]
+      {on-board RESET button:\\1st press: show total\\2nd: clear timer, 3rd: clear total}
+    -- (9.3,6.2);
+\end{circuitikz}
+}
+\caption{Wiring diagram}
+\label{fig:wiring}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+From & To & Wire colour \\
+\midrule
+USB red (+\SI{5}{V}) & Pro Mini \textbf{RAW}           & red \\
+USB black (GND)      & Pro Mini GND                   & black \\
+Pro Mini VCC         & OLED VCC                       & red \\
+Pro Mini GND         & OLED GND                       & black \\
+Pro Mini A5          & OLED SCL                       & violet \\
+Pro Mini A4          & OLED SDA                       & cyan \\
+USB white / green    & rejoined straight through      & --- \\
+\bottomrule
+\end{tabular}
+\caption{Connection list}
+\end{table}
+
+\section{Wiring notes}
+\begin{itemize}
+  \item \textbf{Feed RAW.} USB \SI{5}{V} goes to RAW, through the Pro
+        Mini's on-board \SI{5}{V} regulator. With only \SI{5}{V} at its
+        input the regulator cannot regulate; it passes the input through less
+        its dropout. The circuit draws about 25--40\,mA (ATmega
+        $\approx$12\,mA, power LED a few mA, OLED 10--25\,mA, more when the
+        display is inverted), so a MIC5205-type regulator drops only about
+        0.05--0.1\,V and VCC sits at about 4.8--4.95\,V.
+  \item This is ample: the OLED module has its own \SI{3.3}{V} regulator
+        and accepts 3.3--\SI{5}{V}, the ATmega328P needs about
+        \SI{3.8}{V} for \SI{16}{MHz}, and brown-out reset is at
+        \SI{2.7}{V}.
+  \item \textbf{Check your board.} Some clones use an AMS1117-5.0 instead,
+        which drops about \SI{1}{V}, leaving VCC near \SI{4.0}{V}: it still
+        works but with little margin. Power the board through RAW and measure
+        VCC; \SI{4.7}{V} or more is fine.
+  \item RAW also keeps the USB supply and the programming adapter's
+        \SI{5}{V} (which connects to VCC) from being tied directly
+        together.
+  \item \textbf{Splice, do not break,} the red and black wires: the dashcam
+        must stay powered through the cable.
+  \item \textbf{Rejoin the data wires.} Some dashcams do not power up
+        properly when the USB data lines are left open.
+  \item A4 and A5 are on the inner edge of the Pro Mini; on some clones they
+        sit near a corner.
+  \item OLED pin order differs between modules (GND--VCC--SCL--SDA is
+        common). Wire by the labels printed on the module.
+  \item No separate reset button is needed: the timer is cleared with the
+        Pro Mini's on-board RESET button (Section~\ref{sec:clear}). Mount the
+        board so that button can be reached.
+\end{itemize}
+
+%======================================================================
+\chapter{Display}
+\label{ch:display}
+
+The screens below are rendered from the firmware's own drawing code, pixel
+for pixel, at the display's 128$\times$32 resolution. They are shown the
+right way up as read; the firmware rotates the image \ang{180} on the
+display itself (\texttt{DISPLAY\_UPSIDE\_DOWN}) to suit how it is mounted.
+
+\newcommand{\oled}[2]{%
+  \par\noindent\begin{minipage}{\linewidth}\centering
+    \includegraphics[width=0.78\linewidth]{build/#1.png}\\[3pt]
+    {\small #2}
+  \end{minipage}\par\vspace{10pt}}
+
+\section{Counting down}
+Time left on the current card, in large digits. Instead of a progress bar,
+an inverted area sweeps across the screen from left to right as the card
+fills: at \texttt{1:30:00} it covers the left half, and just before the
+rollover it covers the whole screen. The RESET prompts use the same sweep
+(Section~\ref{sec:total}).
+
+\oled{normal}{Normal: 0:44:53 left, the card about three quarters full}
+
+\section{Rollover}
+When the time reaches zero the card is full and the dashcam starts
+overwriting its oldest footage. The timer starts again from
+\texttt{3:00:00} and the \textsc{full} badge appears on the left with the
+number of rollovers.
+
+To make each rollover noticeable, the \textbf{whole display inverts} every
+time the count goes up: odd counts are shown inverted (dark text on a lit
+screen), even counts normal. Nothing blinks; the screen simply looks
+different from how it looked a moment before.
+
+The sweep then covers only the time area to the right of the badge, so the
+badge always looks the same.
+
+\oled{count-1}{First rollover (count 1): display inverted}
+\oled{count-2}{Second rollover (count 2): display back to normal}
+\oled{count-12}{Two-digit counts use a narrower font (shown: 12 rollovers, normal)}
+
+\section{Total time and clearing}
+\label{sec:total}
+Each press of the Pro Mini's RESET button restarts the board, which carries
+on with the exact times and moves one step through this sequence:
+
+\begin{enumerate}
+  \item \textbf{First press:} shows the \textbf{total driven time} and
+        \texttt{RESET: CLEAR TIMER}.
+  \item \textbf{Second press:} clears the countdown to \texttt{3:00:00}
+        and the \textsc{full} count to zero, then shows
+        \texttt{RESET: CLEAR TOTAL}.
+  \item \textbf{Third press:} clears the total driven time.
+\end{enumerate}
+
+While a prompt is shown, an inverted area sweeps the whole screen from left
+to right over \SI{6}{s}. The next press must come before it reaches the
+right edge; otherwise the prompt disappears and the countdown screen
+returns, with nothing cleared. A press in the first second does nothing
+(see Section~\ref{sec:clear}).
+
+The total is shown as \texttt{H:MM:SS} up to 99 hours, then as
+\texttt{H:MM}.
+
+\oled{press-1}{First press: total driven time (123\,h\,45\,min), sweep one third across}
+\oled{press-2}{Second press: countdown cleared; a third press would clear the total}
+
+%======================================================================
+\chapter{Firmware}
+
+The firmware is \texttt{usb\_timer/usb\_timer.ino}. It uses the
+\textbf{U8g2} display library.
+
+\section{Timekeeping}
+The timer counts whole seconds using \texttt{millis()}, carrying the
+sub-second remainder from one loop pass to the next so that no time is
+dropped. The elapsed time is held as a 32-bit number of seconds and is
+never wrapped; the \textsc{full} count and the time left are derived from it:
+\[
+  \text{count} = \left\lfloor \frac{\text{elapsed}}{\text{limit}} \right\rfloor,
+  \qquad
+  \text{time left} = \text{limit} - (\text{elapsed} \bmod \text{limit}).
+\]
+So the count is saved and restored along with the time, with no extra
+EEPROM field.
+
+\section{Saving across power loss}
+\label{sec:save}
+Every \SI{30}{s} the elapsed time is written to EEPROM. When the vehicle is
+switched off, the time since the last save---anywhere from 0 to
+\SI{30}{s}---has not been saved and would otherwise go uncounted.
+
+To make up for this, every time the timer powers up and finds a saved
+time, it adds \texttt{POWER\_UP\_ADD\_S} = \SI{15}{s}, the average
+loss, and saves the result straight away. The adjusted time therefore
+survives even if power drops again before the next regular save. After a
+fresh EEPROM (nothing saved yet) no time is added.
+
+Each power cycle is thus off by at most $\pm$\SI{15}{s}, and over many
+trips the errors average out instead of all piling up in one
+direction.
+
+Each save is a 13-byte record:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Field & Size & Meaning \\
+\midrule
+\texttt{seq}     & 4 bytes & Save counter; the highest valid value is the newest \\
+\texttt{elapsed} & 4 bytes & Seconds since the countdown was cleared \\
+\texttt{total}   & 4 bytes & Total driven seconds since the total was cleared \\
+\texttt{crc}     & 1 byte  & CRC-8 of the other six bytes \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Records are written in turn to 78 slots that fill the 1\,KB EEPROM, a
+ring buffer. At power-up the firmware reads every slot, discards slots that
+are blank or fail the CRC check, and resumes from the one with the highest
+\texttt{seq}.
+
+This design has two benefits:
+\begin{description}
+  \item[Wear levelling.] One save every \SI{30}{s} is 360 saves per 3-hour
+        card, or about 4.6 writes per slot. The EEPROM is rated for
+        100\,000 writes per cell, so it will last for tens of thousands of
+        cards.
+  \item[Safe against power cuts.] If power is lost in the middle of a save,
+        that slot fails its CRC check and is ignored. The previous record,
+        in a different slot, is still valid.
+\end{description}
+
+\section{Clearing with the on-board RESET button}
+\label{sec:clear}
+The Pro Mini's RESET button cannot be read like an input: pressing it
+restarts the microcontroller. The firmware instead works out at start-up
+\emph{why} it started.
+
+It uses two pieces of evidence:
+
+\begin{itemize}
+  \item \textbf{The reset-cause register} (\texttt{MCUSR}) records whether
+        the chip started from power-on, a brown-out (supply dip) or the
+        RESET pin. The board has no bootloader (it was programmed over ISP),
+        so these flags reach the firmware, which reads and clears them at
+        start-up. If a bootloader is ever put back, it clears the flags
+        first and only the RAM check below is left.
+  \item \textbf{A RAM block.} The ATmega328P's RAM keeps its contents
+        through a reset as long as power stays on, but holds random data
+        after power-up. While running, the firmware keeps a small block in a
+        \texttt{.noinit} RAM section (not cleared at start-up) holding a
+        magic number, the exact countdown and total times, an \emph{armed}
+        value saying what the next press will do, and a check word. The
+        magic number is a hash of the build's date and time, so after a new
+        firmware is uploaded the old firmware's block is not taken as valid.
+\end{itemize}
+
+At start-up:
+
+\begin{description}
+  \item[Power-on, or block not valid.] Resume from EEPROM and add
+        \SI{15}{s} to both times, as above.
+  \item[Brown-out with the block valid.] A supply dip (for example while
+        cranking the engine) that reset the chip without wiping RAM: carry
+        on with the exact times. It is not treated as a button press:
+        nothing is shown and nothing is cleared.
+  \item[RESET pin, block valid, not armed --- first press.] Resume with the
+        exact times from RAM (nothing is lost, nothing is added) and show
+        the total with \texttt{RESET: CLEAR TIMER}.
+  \item[Armed to clear the timer --- second press.] Clear the countdown,
+        save at once, and show \texttt{RESET: CLEAR TOTAL}.
+  \item[Armed to clear the total --- third press.] Clear the total and
+        save at once.
+\end{description}
+
+A prompt arms the block only from \SI{1}{s} to \SI{6}{s} after start-up,
+so a very fast double press (or contact bounce) does nothing.
+
+\section{Robustness}
+\begin{itemize}
+  \item \textbf{I\textsuperscript{2}C time-out.} If the display or its
+        wiring glitches (for example from electrical noise in the car), an
+        I\textsuperscript{2}C transfer could otherwise wait forever and stop
+        the timer. The Wire library's time-out is enabled at
+        \SI{25}{ms}; a stuck transfer is abandoned and the bus reset, and
+        counting carries on.
+  \item \textbf{Torn EEPROM writes} are caught by the CRC
+        (Section~\ref{sec:save}).
+\end{itemize}
+
+\section{Display code}
+All drawing is in \texttt{usb\_timer/screen.h}, written against the U8g2 C
+API. The sketch calls it with the Arduino's display object; the report's
+build (\texttt{latex/Makefile}) compiles the same file on a PC with a dummy
+SSD1306 bus and reads back the frame buffer, which is how the screen images
+in Chapter~\ref{ch:display} are produced. The rollover inversion uses the SSD1306's own
+invert command (\texttt{0xA7}/\texttt{0xA6}); the report's images apply
+the same inversion.
+
+\section{Settings}
+The constants at the top of the sketch:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Constant & Default & Meaning \\
+\midrule
+\texttt{LIMIT\_SECONDS}   & 10800 (\SI{3}{h}) & Countdown length \\
+\texttt{SAVE\_INTERVAL\_S} & 30               & Seconds between EEPROM saves \\
+\texttt{POWER\_UP\_ADD\_S}  & 15               & Seconds added at each power-up \\
+\texttt{CLEAR\_MIN\_MS}    & 1000             & Next RESET press accepted from\ldots \\
+\texttt{CLEAR\_WINDOW\_MS} & 6000             & \ldots until this long after start-up \\
+\texttt{DISPLAY\_UPSIDE\_DOWN} & true          & Rotate the display \ang{180} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Building and uploading}
+The Pro Mini is programmed with an \textbf{Arduino UNO R4 WiFi} running the
+\textbf{ArduinoISP} sketch (``Arduino as ISP''). The R4 writes the
+ATmega328P's flash directly over SPI, so no reset timing is needed.
+Figure~\ref{fig:isp} shows the connections. Both boards use \SI{5}{V}
+logic, so the wires connect directly.
+
+\begin{figure}[H]
+\centering
+\begin{circuitikz}
+  % UNO R4 WiFi
+  \draw[box, fill=teal!70!black] (0,0) rectangle (3.2,4.6);
+  \node[font=\bfseries, align=center] at (1.6,5.05) {UNO R4 WiFi \footnotesize(ArduinoISP)};
+  % Pro Mini
+  \draw[box, fill=board] (9,0) rectangle (12.2,4.6);
+  \node[font=\bfseries, align=center] at (10.6,5.05) {Pro Mini 5\,V / 16\,MHz};
+  \foreach \y/\a/\b/\sty/\lbl in {
+      4.0/D13/D13/scl/SCK,
+      3.3/D12/D12/sda/MISO,
+      2.6/D11/D11/sig/MOSI,
+      1.9/D10/RST/dp/reset,
+      1.2/5V/VCC/vbus/+5\,V,
+      0.5/GND/GND/gnd/GND} {
+    \node[pinlbl, anchor=east] at (3.1,\y) {\a};
+    \node[pinlbl, anchor=west] at (9.1,\y) {\b};
+    \draw[\sty] (3.2,\y) -- (9,\y);
+    \node[pin] at (3.2,\y) {}; \node[pin] at (9,\y) {};
+    \node[font=\scriptsize, fill=white, inner sep=1pt] at (6.1,\y) {\lbl};
+  }
+\end{circuitikz}
+\caption{Programming the Pro Mini with a UNO R4 WiFi as ISP}
+\label{fig:isp}
+\end{figure}
+
+The four signal wires are the SPI bus, which is separate from the serial
+port (TX/RX) normally used for uploading:
+
+\begin{description}[nosep]
+  \item[SCK] (Serial Clock, D13): clock from the R4.
+  \item[MOSI] (Master Out, Slave In, D11): data from the R4 to the Pro Mini.
+  \item[MISO] (Master In, Slave Out, D12): data from the Pro Mini back to the R4.
+  \item[RST] the R4 holds the Pro Mini in reset, which puts it in
+        programming mode.
+\end{description}
+
+Unlike serial, where TX goes to RX, SPI pins connect straight through:
+D11 to D11, D12 to D12, D13 to D13.
+
+\begin{itemize}
+  \item All of these are edge pins on the Pro Mini; RST is the pin on the
+        short edge, not the button.
+  \item TX/RX (D1/D0) are not used.
+  \item Unplug the dashcam USB while programming, so the Pro Mini is not
+        also powered through RAW.
+  \item The OLED can stay connected; it does not use these pins.
+  \item Optional status LEDs on the R4, each through \SI{220}{\ohm} to GND:
+        D9 heartbeat, D8 error, D7 programming.
+\end{itemize}
+
+\subsection*{Steps}
+\begin{enumerate}
+  \item Load ArduinoISP onto the R4: \emph{File $\rightarrow$ Examples
+        $\rightarrow$ 11.ArduinoISP $\rightarrow$ ArduinoISP}, board
+        \emph{Arduino UNO R4 WiFi}, Upload.
+  \item Install the \textbf{U8g2} library from the Library Manager.
+  \item Select board \emph{Arduino Pro or Pro Mini}, processor
+        \emph{ATmega328P (5V, 16\,MHz)}, programmer \emph{Arduino as ISP}.
+  \item Open \texttt{usb\_timer.ino} and choose \emph{Sketch $\rightarrow$
+        Upload Using Programmer}. The normal Upload button does not work
+        with this setup.
+\end{enumerate}
+
+From the command line:
+
+\begin{lstlisting}
+arduino-cli lib install U8g2
+arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 usb_timer
+arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
+                    -P arduinoasisp -p /dev/ttyACM0 usb_timer
+\end{lstlisting}
+
+\subsection*{Quick test build}
+To see rollovers without waiting three hours, build with a short limit
+(here \SI{60}{s}) and upload it; upload the normal build again afterwards.
+
+\begin{lstlisting}
+arduino-cli compile --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
+  --build-property "compiler.cpp.extra_flags=-DTEST_LIMIT_S=60" usb_timer
+arduino-cli upload  --fqbn arduino:avr:pro:cpu=16MHzatmega328 \
+                    -P arduinoasisp -p /dev/ttyACM0 usb_timer
+\end{lstlisting}
+
+\subsection*{Effects of programming over ISP}
+\begin{itemize}
+  \item The Pro Mini's bootloader is overwritten. That is fine: the R4 is
+        now the way to program it, and the board starts slightly faster
+        after RESET. \emph{Tools $\rightarrow$ Burn Bootloader} puts it back
+        if needed.
+  \item The EEPROM is erased, so the timer starts from \texttt{3:00:00}
+        after each upload.
+\end{itemize}
+
+\subsection*{If it fails}
+\begin{itemize}
+  \item \emph{``not in sync''} or \emph{``programmer is not responding''}:
+        after step 1, put a \SI{10}{\micro F} capacitor between the R4's
+        RESET and GND (negative leg to GND), so the R4 does not reset when
+        the upload starts.
+  \item If ArduinoISP does not work on the R4 (it was written for AVR boards
+        and the R4 uses a Renesas RA4M1), the fallback is a serial
+        passthrough sketch on the R4: R4 D1 (TX) $\rightarrow$ Pro Mini RXI,
+        R4 D0 (RX) $\rightarrow$ Pro Mini TXO, \SI{5}{V} and GND as above,
+        \SI{57600}{baud}. The Pro Mini's RESET button must then be pressed
+        by hand as the upload starts; this keeps the bootloader.
+\end{itemize}
+
+%======================================================================
+\chapter{Operation}
+
+\begin{enumerate}
+  \item Insert a freshly formatted card in the dashcam.
+  \item Press the Pro Mini's RESET button, wait for
+        \texttt{RESET: CLEAR TIMER}, and press it again; the display shows
+        \texttt{RESET: CLEAR TOTAL}. Let the sweep finish (do not press a
+        third time unless you want to clear the total driven time). The
+        countdown then shows \texttt{3:00:00}.
+  \item To see the total driven time at any moment, press RESET once and
+        let the sweep finish; nothing is cleared.
+  \item Drive as normal. The timer counts down whenever the dashcam is
+        powered and pauses when it is not.
+  \item When the display inverts and the \textsc{full} badge appears, the card
+        has started overwriting its oldest footage. Swap or offload the card,
+        then reset the timer. If you keep driving, the badge count goes up by
+        one every \SI{3}{h} and the display inverts again.
+\end{enumerate}
+
+%======================================================================
+\chapter{Accuracy and limitations}
+
+\begin{itemize}
+  \item \textbf{Clock accuracy.} Timing comes from the Pro Mini's clock.
+        Boards with a ceramic resonator can drift by up to $\pm$0.5\,\%,
+        about $\pm$\SI{1}{min} over \SI{3}{h}. Boards with a crystal are
+        much closer.
+  \item \textbf{Power-cycle error.} Each power cycle can be off by up to
+        $\pm$\SI{15}{s}, since the true unsaved time is anywhere from 0 to
+        \SI{30}{s} and \SI{15}{s} is added. Over many trips these errors
+        largely cancel. A brief dip that resets the chip without wiping its
+        RAM (a brown-out) loses nothing and adds nothing; a dip long enough
+        to wipe RAM counts as a power cycle.
+  \item \textbf{Powered time, not recorded time.} The timer measures how
+        long the cable is powered. If the dashcam records at a different
+        rate (resolution, parking mode, event files), the \SI{3}{h} figure
+        should be adjusted to match.
+  \item \textbf{Maximum count.} The badge shows up to 99 rollovers
+        (about 12 days of driving); beyond that it stays at 99.
+\end{itemize}
+
+\end{document}
