@@ -35,17 +35,28 @@ SOURCES = {
     (0x11, 0x08): "hour",
     (0x11, 0x10): "minute",
     (0x11, 0x18): "second",
+    (0x12, 0x10): "month",
     (0x12, 0x18): "day",
     (0x12, 0x20): "weekday",
+    (0x21, 0x08): "steps",
+    (0x21, 0x10): "steps_progress",      # % of step goal
+
     (0x22, 0x08): "heart_rate",
+    (0x23, 0x08): "calories",
+    (0x23, 0x10): "calories_progress",   # % of calorie goal
     (0x41, 0x08): "battery",
 }
 
-# Widget kinds (byte 3 of a widget record). Inferred; see FORMAT.md.
-KIND_NUMBER = 0x12         # number, no padding
-KIND_NUMBER_PADDED = 0x15  # number, zero-padded to `digits`
-KIND_LIST = 0x11           # pick frame[value] from an image array
+# Widget kinds (byte 3 of a widget record). See FORMAT.md.
+# 0x1X are numbers: bit 0 = left-aligned at x, bit 1 = centred on x,
+# bit 2 = zero-padded to `digits`. Seen: 0x11, 0x12, 0x15.
+KIND_NUMBER_MASK = 0xF0
+KIND_NUMBER_BASE = 0x10
+NUM_CENTRE = 0x02
+NUM_PAD = 0x04
+KIND_INDEX = 0x20          # draw frame[value] of an image array
 KIND_HAND = 0x30           # rotating image (analog hand)
+KIND_ARC = 0x40            # progress ring: reveal part of an image
 
 
 def ref_str(ref):
@@ -79,12 +90,17 @@ class Widget:
     digits: int
     image_ref: int
     suffix_ref: int = 0
-    # clock hands only
+    spacing: int = 0           # numbers: px between digits
+    # clock hands and arcs
     max_value: int = 0
-    pivot_x: int = 0
+    pivot_x: int = 0           # hands: pivot in the image; arcs: ring centre
     pivot_y: int = 0
-    start_angle: float = 0.0   # degrees
+    start_angle: float = 0.0   # degrees, 0 = 12 o'clock, clockwise
     sweep_angle: float = 0.0   # degrees covered over max_value
+    # arcs only
+    bg_ref: int = 0            # unlit ring image
+    radius: int = 0            # ring radius / stroke width (not needed to draw)
+    stroke: int = 0
     raw: str = ""
 
 
@@ -156,8 +172,15 @@ def _widget(d, ref, off, size):
     w = Widget(ref=ref, source=SOURCES.get((cat, field_), "unknown"),
                source_raw=f"{cat:02x}:{field_:02x}", kind=kind, digits=digits,
                image_ref=img, raw=d[off:off + size].hex(" "))
-    if size >= 20 and kind != KIND_HAND:
+    if kind & KIND_NUMBER_MASK == KIND_NUMBER_BASE and size >= 20:
+        w.spacing = d[off + 13]
         w.suffix_ref = struct.unpack_from("<I", d, off + 16)[0]
+    if kind == KIND_ARC and size >= 40:
+        w.bg_ref = struct.unpack_from("<I", d, off + 12)[0]
+        w.max_value = d[off + 25]
+        (w.pivot_x, w.pivot_y, start, sweep,
+         w.radius, w.stroke) = struct.unpack_from("<HHHHHH", d, off + 28)
+        w.start_angle, w.sweep_angle = start / 10, sweep / 10
     if kind == KIND_HAND and size >= 32:
         w.max_value = d[off + 17]
         w.pivot_x, w.pivot_y, start, sweep = struct.unpack_from(
@@ -191,8 +214,12 @@ def decode_frame(d, img, index=0):
 
 # ---------------------------------------------------------------- render
 
-def _value(src, now, battery, heart):
+def _value(src, now, battery, heart, steps=8000, calories=600,
+           steps_goal=10000, calories_goal=1000):
     return {
+        "month": now.month, "steps": steps, "calories": calories,
+        "steps_progress": min(100, steps * 100 // steps_goal),
+        "calories_progress": min(100, calories * 100 // calories_goal),
         "hour": now.hour, "minute": now.minute, "second": now.second,
         "day": now.day,
         "weekday": (now.weekday() + 1) % 7,  # face arrays start at Sunday
@@ -219,11 +246,16 @@ def render(d, face, now, battery=80, heart=102):
             continue
         if w.kind == KIND_HAND:
             hands.append((p, w, val))   # draw hands on top of everything
-        elif w.kind == KIND_LIST:
+        elif w.kind == KIND_INDEX:
             canvas.alpha_composite(decode_frame(d, face.images[w.image_ref], val),
                                    (p.x, p.y))
-        else:
+        elif w.kind == KIND_ARC:
+            _draw_arc(d, face, canvas, p, w, val)
+        elif w.kind & KIND_NUMBER_MASK == KIND_NUMBER_BASE:
             _draw_number(d, face, canvas, p, w, val)
+        else:
+            print(f"warning: {ref_str(w.ref)} has unknown kind 0x{w.kind:02x}",
+                  file=sys.stderr)
     for p, w, val in hands:
         _draw_hand(d, face, canvas, p, w, val, now)
     return canvas
@@ -232,14 +264,36 @@ def render(d, face, now, battery=80, heart=102):
 def _draw_number(d, face, canvas, p, w, val):
     digits = face.images[w.image_ref]
     text = str(val)
-    if w.kind == KIND_NUMBER_PADDED:
+    if w.kind & NUM_PAD:
         text = text.zfill(w.digits)
+    suffix = face.images.get(w.suffix_ref)
     x = p.x
+    if w.kind & NUM_CENTRE:
+        width = len(text) * (digits.width + w.spacing) - w.spacing
+        x -= (width + (suffix.width + w.spacing if suffix else 0)) // 2
     for ch in text:
         canvas.alpha_composite(decode_frame(d, digits, int(ch)), (x, p.y))
-        x += digits.width
-    if w.suffix_ref in face.images:
-        canvas.alpha_composite(decode_frame(d, face.images[w.suffix_ref]), (x, p.y))
+        x += digits.width + w.spacing
+    if suffix:
+        canvas.alpha_composite(decode_frame(d, suffix), (x, p.y))
+
+
+def _draw_arc(d, face, canvas, p, w, val):
+    """Draw the unlit ring, then reveal the lit ring over value/max of the sweep."""
+    from PIL import Image, ImageDraw
+    if w.bg_ref in face.images:
+        canvas.alpha_composite(decode_frame(d, face.images[w.bg_ref]), (p.x, p.y))
+    lit = decode_frame(d, face.images[w.image_ref])
+    angle = w.sweep_angle * min(val, w.max_value) / w.max_value
+    mask = Image.new("L", lit.size, 0)
+    r = max(lit.size)  # pie bigger than the image, centred on the ring centre
+    start = w.start_angle - 90  # Pillow measures from 3 o'clock
+    ImageDraw.Draw(mask).pieslice((w.pivot_x - r, w.pivot_y - r, w.pivot_x + r,
+                                   w.pivot_y + r), start, start + angle, fill=255)
+    a = lit.getchannel("A")
+    from PIL import ImageChops
+    lit.putalpha(ImageChops.multiply(a, mask))
+    canvas.alpha_composite(lit, (p.x, p.y))
 
 
 def _draw_hand(d, face, canvas, p, w, val, now):
@@ -270,7 +324,7 @@ def _to_json(face):
     for p in j["placements"]:
         p["ref"] = ref_str(p["ref"])
     for w in j["widgets"].values():
-        for k in ("ref", "image_ref", "suffix_ref"):
+        for k in ("ref", "image_ref", "suffix_ref", "bg_ref"):
             w[k] = ref_str(w[k])
     for im in list(j["images"].values()) + [j["preview"]]:
         im["ref"] = ref_str(im["ref"]) if im["ref"] >= 0 else "preview"

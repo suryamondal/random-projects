@@ -1,7 +1,9 @@
 # Redmi Watch 2 Lite watch-face binary format
 
-Reverse-engineered from a single face, `samples/maya-65130015.bin` ("Maya",
-id 65130015). Mi Fitness 3.60.0i cached it on the phone at:
+Reverse-engineered from three faces in `samples/`:
+`maya-65130015.bin` ("Maya", analog + digital), `mitu-65130030.bin` ("Mitu",
+digital) and `full-function-65130040.bin` ("Full Function", digital with
+progress rings). Mi Fitness 3.60.0i cached it on the phone at:
 
 ```
 /sdcard/Android/data/com.xiaomi.wearable/files/WatchFace/<device id>/<face id>/<md5 of file>
@@ -71,11 +73,15 @@ The screen is 320 × 360; the preview is 178 × 200.
 | 0 | 1 | data field ✅ |
 | 1 | 1 | data category ✅ |
 | 2 | 1 | digit count ✅ |
-| 3 | 1 | kind ❓ |
+| 3 | 1 | kind ✅ (see below) |
 | 4 | 4 | zero |
 | 8 | 4 | ref to the image/array to draw ✅ |
-| 12 | 4 | zero |
-| 16 | 4 | (number/list) suffix image ref, 0 if none, e.g. `%` ✅ |
+| 12 | 1 | zero |
+| 13 | 1 | (numbers) px between digits ✅ (0 in Maya/Mitu; 2 and 4 in Full Function) |
+| 14 | 2 | zero |
+| 16 | 4 | (numbers) suffix image ref, 0 if none, e.g. `%` ✅ |
+
+Numbers are 20 bytes and kind `0x20` (frame index) 16 bytes.
 
 Clock hands (kind `0x30`) are 32 bytes:
 
@@ -93,6 +99,27 @@ Clock hands (kind `0x30`) are 32 bytes:
 The hand image points straight up. It is placed at the layout x/y and rotated
 clockwise around the pivot.
 
+Progress rings (kind `0x40`) are 40 bytes ✅ (Full Function):
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 8 | 4 | lit ring image (full ring in the accent colour) |
+| 12 | 4 | unlit ring image (dim ring + icon), drawn underneath |
+| 16 | 4 | `1` ❓ |
+| 20 | 4 | zero |
+| 24 | 1 | zero |
+| 25 | 1 | max value: 100 |
+| 26 | 2 | zero |
+| 28 | 2 | ring centre x within the image |
+| 30 | 2 | ring centre y within the image |
+| 32 | 2 | start angle, 0.1° (0 = 12 o'clock) |
+| 34 | 2 | sweep at max value, 0.1° (3600 = full circle) |
+| 36 | 2 | ring radius ❓ (26–27 for a 76 px image) |
+| 38 | 2 | stroke width ❓ (7) |
+
+The watch shows the lit ring only over `sweep × value / max`, clockwise from
+the start angle. Rendering it that way reproduces the preview.
+
 ### Data sources (category : field)
 
 | Code | Meaning | Seen as |
@@ -100,25 +127,39 @@ clockwise around the pivot.
 | `11:08` | hour | digits, hour hand ✅ |
 | `11:10` | minute | digits, minute hand ✅ |
 | `11:18` | second | second hand ✅ |
+| `12:10` | month | digits ✅ (Mitu) |
 | `12:18` | day of month | digits ✅ |
-| `12:20` | weekday, 0 = Sunday | list ✅ |
+| `12:20` | weekday, 0 = Sunday | frame index ✅ |
+| `21:08` | steps | digits, 5 ✅ |
+| `21:10` | steps, % of goal | ring ✅ |
 | `22:08` | heart rate | digits ✅ |
-| `41:08` | battery % | digits ✅ |
+| `23:08` | calories | digits, 5 ✅ |
+| `23:10` | calories, % of goal | ring ✅ |
+| `41:08` | battery % | digits, ring ✅ |
 
-Steps, calories, month, year, AM/PM etc. presumably exist but are not in
-this sample. Collect more faces to map them.
+The field byte reads like a sub-index: `08` is the main value of a category
+and `10` the next one (minute, month, goal %).
 
-### Kinds ❓
+Weather, sunrise/sunset, year, AM/PM etc. are not in any sample yet.
+Collect more faces to map them.
 
-| Kind | Guess |
-|------|-------|
-| `0x11` | image list: draw frame[value] |
-| `0x12` | number, no zero padding (battery `80`, heart rate `102`) |
-| `0x15` | number, zero-padded to digit count (`06`, `08`) |
-| `0x30` | rotating hand |
+### Kinds
 
-Alignment is not yet understood. All numbers in this sample render correctly
-when left-aligned at the layout x.
+| Kind | Meaning |
+|------|---------|
+| `0x1X` | number. Bit 0: left-aligned at x. Bit 1: centred on x. Bit 2: zero-padded to digit count ✅ |
+| `0x11` | number, left-aligned (Full Function battery; Maya's weekday, a 1-digit number picking a frame) ✅ |
+| `0x12` | number, centred on x ✅ |
+| `0x15` | number, zero-padded, left-aligned ✅ |
+| `0x20` | draw frame[value] of an array (Full Function weekday) ✅ |
+| `0x30` | rotating hand ✅ |
+| `0x40` | progress ring ✅ |
+
+Digits sit in fixed slots of the digit image width plus the spacing byte.
+With `0x12` the whole string (digits + suffix) is centred on x; whether the suffix counts is ±7 px
+uncertain (the two previews disagree). Mitu's preview draws its minute "16"
+tighter than its fixed slots allow; Maya's preview matches fixed slots, so
+Mitu's preview is taken to be hand-made.
 
 ## Open questions
 
@@ -128,5 +169,5 @@ when left-aligned at the layout x.
   MD5, but that MD5 is not stored inside the file.
 - Other pixel formats (palette / compressed) that other faces may use.
 - Sections 1, 4–6, 8, 9.
-- Whether sunrise/sunset, steps, calories, weather and progress arcs exist
-  as widget data sources (needed for the planned face).
+- Whether sunrise/sunset and weather exist as widget data sources (needed
+  for the planned face). Steps, calories, month and progress rings: found.
