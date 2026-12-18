@@ -41,3 +41,31 @@ python3 design/mockup.py        # writes design/mockup.png
 
 Open question: whether the watch firmware exposes sunrise/sunset as a data
 source at all (see FORMAT.md).
+
+## Installing a modified face (tested)
+
+Works with the official Mi Fitness app (3.60.0i), by reusing a store face's slot:
+
+1. In Mi Fitness, **remove** the store face (e.g. Arc Of Black, 65130085) from
+   the watch. This also deletes its cached file.
+2. Put the modified file where the app keeps that face, under the original
+   file name (the original's MD5):
+
+   ```sh
+   adb push my.bin /data/local/tmp/my.bin
+   adb shell 'cat /data/local/tmp/my.bin > /sdcard/Android/data/com.xiaomi.wearable/files/WatchFace/<device id>/65130085/deb4b7860d400c2449e94be4a4f83b6a; rm /data/local/tmp/my.bin'
+   ```
+
+   (`adb exec-in` truncates at 64 KB, so don't use it.)
+3. Install that face from the store again. The app keeps the existing file,
+   uploads it (~70 s) and reports success.
+
+Re-applying a face that is already on the watch does not upload anything.
+Only tested with a file of the original size so far.
+
+## Sunrise/sunset test
+
+The watch's data-source list (see FORMAT.md) has no sunrise/sunset. A live
+test confirmed it: Arc Of Black with four number widgets switched to the
+newer watches' sunrise source (`90:31`, four ways of adding the rise/set
+variant) installed fine, and all four showed 0.

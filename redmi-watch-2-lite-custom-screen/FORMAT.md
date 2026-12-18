@@ -124,6 +124,19 @@ the start angle. Rendering it that way reproduces the preview.
 
 ### Data sources (category : field)
 
+**Reference:** EasyFace v4.51 (github.com/m0tral/EasyFace) ships
+`DeviceInfo.db`, an XML list of every data source per watch model. Its IDs
+are these two bytes as hex, field first: `0811` = `11:08` (hour). The
+**Redmi Watch 2 Lite** entry (type 10) lists 39 sources: time and date
+parts (incl. year, AM/PM, separate high/low digits), weather icon and
+temperature, battery, heart rate and zone, steps and step %, calories and
+calorie %, stand, stress, sleep score, and sleep-mode / Bluetooth /
+screen-lock status. It has **no sunrise/sunset** (those exist only on Redmi
+Watch 4/5/6, Mi Watch S3–S5 and Mi Band 8–10 Pro) and no model has moon
+data. `tools/xwf.py` carries the full list in `SOURCES`.
+
+The table below is what the samples confirm.
+
 | Code | Meaning | Seen as |
 |------|---------|---------|
 | `11:08` | hour | digits, hour hand ✅ |
@@ -180,5 +193,5 @@ Mitu's preview is taken to be hand-made.
   MD5, but that MD5 is not stored inside the file.
 - Other pixel formats (palette / compressed) that other faces may use.
 - Sections 1, 4–6, 8, 9.
-- Whether sunrise/sunset exists as a widget data source (needed for the
-  planned face). Steps, calories, month, progress rings and weather: found.
+- (Answered) Sunrise/sunset is not a data source on this watch; see the
+  reference above.

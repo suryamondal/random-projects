@@ -32,23 +32,39 @@ SEC_IMAGE = 2    # single images
 SEC_ARRAY = 3    # image arrays (digit sets, weekday names, ...)
 SEC_WIDGET = 7   # data-bound widgets (numbers, lists, clock hands)
 
-# Widget data sources: (category, field) -> name. Inferred from the sample.
+# Widget data sources: (category, field) -> name. From the Redmi Watch 2 Lite
+# entry of EasyFace's DeviceInfo.db (ID "FFCC" = field FF, category CC, hex),
+# confirmed in the samples where marked.
 SOURCES = {
-    (0x11, 0x08): "hour",
-    (0x11, 0x10): "minute",
-    (0x11, 0x18): "second",
-    (0x12, 0x10): "month",
-    (0x12, 0x18): "day",
-    (0x12, 0x20): "weekday",
-    (0x21, 0x08): "steps",
-    (0x21, 0x10): "steps_progress",      # % of step goal
-
-    (0x22, 0x08): "heart_rate",
-    (0x23, 0x08): "calories",
-    (0x23, 0x10): "calories_progress",   # % of calorie goal
-    (0x31, 0x20): "temperature",         # current, degrees C
-    (0x31, 0x30): "weather",             # Xiaomi weather code, see value_map
-    (0x41, 0x08): "battery",
+    (0x11, 0x08): "hour",                # sample
+    (0x11, 0x09): "hour_low",            # low digit
+    (0x11, 0x10): "minute",              # sample
+    (0x11, 0x11): "minute_low",
+    (0x11, 0x12): "minute_high",
+    (0x11, 0x18): "second",              # sample
+    (0x11, 0x19): "second_low",
+    (0x12, 0x08): "year",
+    (0x12, 0x10): "month",               # sample
+    (0x12, 0x18): "day",                 # sample
+    (0x12, 0x19): "day_low",
+    (0x12, 0x20): "weekday",             # sample, 0 = Sunday
+    (0x13, 0x08): "am_pm",
+    (0x21, 0x08): "steps",               # sample
+    (0x21, 0x10): "steps_progress",      # sample, % of step goal
+    (0x22, 0x08): "heart_rate",          # sample
+    (0x22, 0x10): "heart_rate_zone",     # 1-5
+    (0x23, 0x08): "calories",            # sample
+    (0x23, 0x10): "calories_progress",   # sample, % of calorie goal
+    (0x24, 0x08): "stand",
+    (0x26, 0x08): "stress",              # 0-100
+    (0x28, 0x08): "sleep_score",
+    (0x31, 0x20): "temperature",         # sample, degrees C
+    (0x31, 0x30): "weather",             # sample, Xiaomi weather code
+    (0x31, 0x50): "weather_unknown_50",  # listed, meaning unclear
+    (0x41, 0x08): "battery",             # sample
+    (0x41, 0x18): "sleep_mode",          # 0/1
+    (0x41, 0x20): "bt_connected",        # 0/1
+    (0x41, 0x30): "screen_locked",       # 0/1
 }
 
 # Widget kinds (byte 3 of a widget record). See FORMAT.md.
