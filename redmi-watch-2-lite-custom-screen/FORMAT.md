@@ -1,9 +1,9 @@
 # Redmi Watch 2 Lite watch-face binary format
 
-Reverse-engineered from three faces in `samples/`:
+Reverse-engineered from four faces in `samples/`:
 `maya-65130015.bin` ("Maya", analog + digital), `mitu-65130030.bin` ("Mitu",
-digital) and `full-function-65130040.bin` ("Full Function", digital with
-progress rings). Mi Fitness 3.60.0i cached it on the phone at:
+digital), `full-function-65130040.bin` ("Full Function", progress rings) and
+`arc-of-black-65130085.bin` ("Arc Of Black", weather). Mi Fitness 3.60.0i cached it on the phone at:
 
 ```
 /sdcard/Android/data/com.xiaomi.wearable/files/WatchFace/<device id>/<face id>/<md5 of file>
@@ -81,7 +81,9 @@ The screen is 320 × 360; the preview is 178 × 200.
 | 14 | 2 | zero |
 | 16 | 4 | (numbers) suffix image ref, 0 if none, e.g. `%` ✅ |
 
-Numbers are 20 bytes and kind `0x20` (frame index) 16 bytes.
+Numbers are 20 bytes. Kind `0x20` (frame index) is 16 bytes, or 16 + 4·n
+with a value table: `n` u32 values, one per frame; frame *i* is shown when the
+value equals entry *i* ✅ (Arc Of Black weather icons).
 
 Clock hands (kind `0x30`) are 32 bytes:
 
@@ -135,19 +137,27 @@ the start angle. Rendering it that way reproduces the preview.
 | `22:08` | heart rate | digits ✅ |
 | `23:08` | calories | digits, 5 ✅ |
 | `23:10` | calories, % of goal | ring ✅ |
+| `31:20` | temperature, °C (can be negative) | digits ✅ |
+| `31:30` | weather condition code | frame index with value table ✅ |
 | `41:08` | battery % | digits, ring ✅ |
 
 The field byte reads like a sub-index: `08` is the main value of a category
 and `10` the next one (minute, month, goal %).
 
-Weather, sunrise/sunset, year, AM/PM etc. are not in any sample yet.
+Weather codes and icons seen (Arc Of Black): 0 sunny, 1 partly cloudy,
+2 cloudy, 4 thunderstorm, 5–9 and 14–18 rain/snow/sleet levels, fog, 20 wind,
+33 haze/smog, 53 haze, 99 unknown ("?"), 301 rain. The exact meaning of each
+middle code is read off its icon only.
+
+Sunrise/sunset, year, AM/PM etc. are not in any sample yet.
 Collect more faces to map them.
 
 ### Kinds
 
 | Kind | Meaning |
 |------|---------|
-| `0x1X` | number. Bit 0: left-aligned at x. Bit 1: centred on x. Bit 2: zero-padded to digit count ✅ |
+| `0x1X` | number. Bit 0: left-aligned at x. Bit 1: centred on x. Neither: right-aligned, ending at x. Bit 2: zero-padded to digit count ✅ |
+| `0x10` | number, right-aligned (Arc Of Black steps, ends at its icon) ✅ |
 | `0x11` | number, left-aligned (Full Function battery; Maya's weekday, a 1-digit number picking a frame) ✅ |
 | `0x12` | number, centred on x ✅ |
 | `0x15` | number, zero-padded, left-aligned ✅ |
@@ -156,6 +166,7 @@ Collect more faces to map them.
 | `0x40` | progress ring ✅ |
 
 Digits sit in fixed slots of the digit image width plus the spacing byte.
+A digit set with 11 frames has `-` as frame 10, used for negative values.
 With `0x12` the whole string (digits + suffix) is centred on x; whether the suffix counts is ±7 px
 uncertain (the two previews disagree). Mitu's preview draws its minute "16"
 tighter than its fixed slots allow; Maya's preview matches fixed slots, so
@@ -169,5 +180,5 @@ Mitu's preview is taken to be hand-made.
   MD5, but that MD5 is not stored inside the file.
 - Other pixel formats (palette / compressed) that other faces may use.
 - Sections 1, 4–6, 8, 9.
-- Whether sunrise/sunset and weather exist as widget data sources (needed
-  for the planned face). Steps, calories, month and progress rings: found.
+- Whether sunrise/sunset exists as a widget data source (needed for the
+  planned face). Steps, calories, month, progress rings and weather: found.

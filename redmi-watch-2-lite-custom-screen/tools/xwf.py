@@ -8,6 +8,8 @@ Usage:
     xwf.py extract FACE.bin OUTDIR     # dump every image as PNG + layout.json
     xwf.py render  FACE.bin OUT.png [--time 08:16:00] [--date 2024-08-06]
                                        [--battery 80] [--heart 102]
+                                       [--steps 8000] [--calories 600]
+                                       [--temp 26] [--weather 1]
                                        # compose the face from its parts
 
 Requires Pillow for extract/render.
@@ -44,17 +46,22 @@ SOURCES = {
     (0x22, 0x08): "heart_rate",
     (0x23, 0x08): "calories",
     (0x23, 0x10): "calories_progress",   # % of calorie goal
+    (0x31, 0x20): "temperature",         # current, degrees C
+    (0x31, 0x30): "weather",             # Xiaomi weather code, see value_map
     (0x41, 0x08): "battery",
 }
 
 # Widget kinds (byte 3 of a widget record). See FORMAT.md.
 # 0x1X are numbers: bit 0 = left-aligned at x, bit 1 = centred on x,
-# bit 2 = zero-padded to `digits`. Seen: 0x11, 0x12, 0x15.
+# neither = right-aligned (ends at x); bit 2 = zero-padded to `digits`.
+# Seen: 0x10, 0x11, 0x12, 0x15. Frame 10 of an 11-frame digit set is '-'.
 KIND_NUMBER_MASK = 0xF0
 KIND_NUMBER_BASE = 0x10
+NUM_LEFT = 0x01
 NUM_CENTRE = 0x02
 NUM_PAD = 0x04
-KIND_INDEX = 0x20          # draw frame[value] of an image array
+KIND_INDEX = 0x20          # draw frame[i] of an array, i = value or its
+                           # position in value_map when the widget has one
 KIND_HAND = 0x30           # rotating image (analog hand)
 KIND_ARC = 0x40            # progress ring: reveal part of an image
 
@@ -101,6 +108,8 @@ class Widget:
     bg_ref: int = 0            # unlit ring image
     radius: int = 0            # ring radius / stroke width (not needed to draw)
     stroke: int = 0
+    # frame index only: frame i is shown when value == value_map[i]
+    value_map: list = field(default_factory=list)
     raw: str = ""
 
 
@@ -175,6 +184,8 @@ def _widget(d, ref, off, size):
     if kind & KIND_NUMBER_MASK == KIND_NUMBER_BASE and size >= 20:
         w.spacing = d[off + 13]
         w.suffix_ref = struct.unpack_from("<I", d, off + 16)[0]
+    if kind == KIND_INDEX and size > 16:
+        w.value_map = list(struct.unpack_from(f"<{(size - 16) // 4}I", d, off + 16))
     if kind == KIND_ARC and size >= 40:
         w.bg_ref = struct.unpack_from("<I", d, off + 12)[0]
         w.max_value = d[off + 25]
@@ -215,8 +226,9 @@ def decode_frame(d, img, index=0):
 # ---------------------------------------------------------------- render
 
 def _value(src, now, battery, heart, steps=8000, calories=600,
-           steps_goal=10000, calories_goal=1000):
+           steps_goal=10000, calories_goal=1000, temperature=26, weather=1):
     return {
+        "temperature": temperature, "weather": weather,
         "month": now.month, "steps": steps, "calories": calories,
         "steps_progress": min(100, steps * 100 // steps_goal),
         "calories_progress": min(100, calories * 100 // calories_goal),
@@ -227,7 +239,8 @@ def _value(src, now, battery, heart, steps=8000, calories=600,
     }.get(src)
 
 
-def render(d, face, now, battery=80, heart=102):
+def render(d, face, now, battery=80, heart=102, **values):
+    """values: steps, calories, steps_goal, calories_goal, temperature, weather."""
     from PIL import Image
     canvas = Image.new("RGBA", (320, 360), (0, 0, 0, 255))
     hands = []
@@ -239,7 +252,7 @@ def render(d, face, now, battery=80, heart=102):
         w = face.widgets.get(p.ref)
         if w is None:
             continue
-        val = _value(w.source, now, battery, heart)
+        val = _value(w.source, now, battery, heart, **values)
         if val is None:
             print(f"warning: no value for {w.source} ({w.source_raw})",
                   file=sys.stderr)
@@ -247,6 +260,12 @@ def render(d, face, now, battery=80, heart=102):
         if w.kind == KIND_HAND:
             hands.append((p, w, val))   # draw hands on top of everything
         elif w.kind == KIND_INDEX:
+            if w.value_map:
+                if val not in w.value_map:
+                    print(f"warning: {w.source} value {val} not in its table",
+                          file=sys.stderr)
+                    continue
+                val = w.value_map.index(val)
             canvas.alpha_composite(decode_frame(d, face.images[w.image_ref], val),
                                    (p.x, p.y))
         elif w.kind == KIND_ARC:
@@ -263,16 +282,26 @@ def render(d, face, now, battery=80, heart=102):
 
 def _draw_number(d, face, canvas, p, w, val):
     digits = face.images[w.image_ref]
-    text = str(val)
+    text = str(abs(val))
     if w.kind & NUM_PAD:
         text = text.zfill(w.digits)
+    frames = [int(ch) for ch in text]
+    if val < 0:
+        if digits.count < 11:
+            print(f"warning: {w.source} is negative but has no '-' frame",
+                  file=sys.stderr)
+        else:
+            frames.insert(0, 10)
     suffix = face.images.get(w.suffix_ref)
+    width = len(frames) * (digits.width + w.spacing) - w.spacing
+    width += suffix.width + w.spacing if suffix else 0
     x = p.x
     if w.kind & NUM_CENTRE:
-        width = len(text) * (digits.width + w.spacing) - w.spacing
-        x -= (width + (suffix.width + w.spacing if suffix else 0)) // 2
-    for ch in text:
-        canvas.alpha_composite(decode_frame(d, digits, int(ch)), (x, p.y))
+        x -= width // 2
+    elif not w.kind & NUM_LEFT:
+        x -= width            # right-aligned: ends at x
+    for f in frames:
+        canvas.alpha_composite(decode_frame(d, digits, f), (x, p.y))
         x += digits.width + w.spacing
     if suffix:
         canvas.alpha_composite(decode_frame(d, suffix), (x, p.y))
@@ -342,6 +371,11 @@ def main(argv=None):
     p.add_argument("--date", default="2024-08-06")
     p.add_argument("--battery", type=int, default=80)
     p.add_argument("--heart", type=int, default=102)
+    p.add_argument("--steps", type=int, default=8000)
+    p.add_argument("--calories", type=int, default=600)
+    p.add_argument("--temp", type=int, default=26)
+    p.add_argument("--weather", type=int, default=1,
+                   help="Xiaomi weather code (0 sunny, 1 partly cloudy, ...)")
     a = ap.parse_args(argv)
 
     d = open(a.face, "rb").read()
@@ -364,7 +398,8 @@ def main(argv=None):
     elif a.cmd == "render":
         now = dt.datetime.combine(dt.date.fromisoformat(a.date),
                                   dt.time.fromisoformat(a.time))
-        render(d, face, now, a.battery, a.heart).save(a.out)
+        render(d, face, now, a.battery, a.heart, steps=a.steps, calories=a.calories,
+               temperature=a.temp, weather=a.weather).save(a.out)
         print(f"wrote {a.out}")
 
 
